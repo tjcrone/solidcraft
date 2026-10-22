@@ -7817,6 +7817,7 @@ fn same_but_features(a: &Document, b: &Document) -> bool {
         kernel,
         // The names of deleted features change only with the features.
         deleted_feature_names: _,
+        print,
     } = a;
     *plugin_data == b.plugin_data
         && *plugin_data_omissions == b.plugin_data_omissions
@@ -7877,6 +7878,7 @@ fn same_but_features(a: &Document, b: &Document) -> bool {
         && *next_component_color_index == b.next_component_color_index
         && *plane_extents == b.plane_extents
         && *view_frame == b.view_frame
+        && *print == b.print
 }
 
 /// Store `pins` (sketch, link, vertex name, edge name) on the links they name: a name the link
