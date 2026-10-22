@@ -7247,6 +7247,7 @@ fn same_but_features(a: &Document, b: &Document) -> bool {
         linked_bodies_left_out,
         container_generator,
         kernel,
+        print,
     } = a;
     *plugin_data == b.plugin_data
         && *markup_images == b.markup_images
@@ -7305,6 +7306,7 @@ fn same_but_features(a: &Document, b: &Document) -> bool {
         && *next_component_color_index == b.next_component_color_index
         && *plane_extents == b.plane_extents
         && *view_frame == b.view_frame
+        && *print == b.print
 }
 
 /// Store `pins` (sketch, link, vertex name, edge name) on the links they name: a name the link

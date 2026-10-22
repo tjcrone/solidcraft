@@ -123,6 +123,7 @@ mod plugin_screen;
 pub use plugin_screen::PluginScreen;
 mod print_face;
 pub use print_face::PrintFace;
+pub mod print_settings;
 pub mod project;
 mod project3d;
 pub mod render_aging;
