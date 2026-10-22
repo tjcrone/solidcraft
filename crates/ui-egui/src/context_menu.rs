@@ -806,11 +806,13 @@ pub fn items(app: &SolveApp, target: &Target) -> Vec<Item> {
         Target::Workspace => {
             let rendering = crate::render_workspace::active(app);
             let drawing = crate::drawing_workspace::active(app) || crate::workspace::sheet_scope(app);
+            let printing = crate::print_workspace::active(app);
+            let free = app.session.active_sketch.is_none() && app.tool.is_none() && app.dialog.is_none() && !app.file_load.busy();
             // Design, then Drawing (the owner's order), then Render: the workspaces there are. Ones still
             // to come aren't listed.
             let plugin = crate::plugin_workspaces::active_id(app).is_some();
             let mut items = vec![
-                act("ui.workspace.design", "Design", "ws_design").with(json!({"workspace":"design"})).key(if rendering || drawing || plugin {
+                act("ui.workspace.design", "Design", "ws_design").with(json!({"workspace":"design"})).key(if rendering || drawing || plugin || printing {
                     ""
                 } else {
                     "current"
@@ -830,6 +832,7 @@ pub fn items(app: &SolveApp, target: &Target) -> Vec<Item> {
                         crate::render_workspace::entry_open(app)
                     },
                 ),
+                act("ui.workspace.print", "Print", "ws_print").with(json!({"workspace":"print"})).key(if printing { "current" } else { "" }).on(free),
             ];
             items.extend(crate::plugin_workspaces::switcher_items(app));
             items
@@ -2972,10 +2975,17 @@ pub fn run_item(app: &mut SolveApp, item: &Item, at: Pos2) {
                 app.set_status(e, true);
             }
         }
-        id if matches!(id, "ui.workspace" | "ui.workspace.design" | "ui.workspace.render" | "ui.workspace.drawing")
+        id if matches!(id, "ui.workspace" | "ui.workspace.design" | "ui.workspace.render" | "ui.workspace.drawing" | "ui.workspace.print")
             || id.starts_with("ui.workspace.plugin:") =>
         {
-            let result = p.get("workspace").and_then(Value::as_str).map_or(Ok(()), |workspace| crate::workspace::enter(app, workspace));
+            // Print and leaving it go through the Print workspace; the rest through upstream's router.
+            let result = p.get("workspace").and_then(Value::as_str).map_or(Ok(()), |workspace| {
+                if workspace == "print" || crate::print_workspace::active(app) {
+                    crate::print_workspace::switch(app, workspace)
+                } else {
+                    crate::workspace::enter(app, workspace)
+                }
+            });
             if let Err(error) = result {
                 app.set_status(error, true);
             }
@@ -3933,6 +3943,7 @@ fn workspace_style(item: &Item) -> Option<WorkspaceStyle> {
         "Design" => ("design", "ui.workspace_design_description", "ui.workspace_design_tabs", None),
         "Render" => ("render", "ui.workspace_render_description", "ui.workspace_render_tabs", Some(solidcraft_theme::AccentRamp::Render)),
         "Drawing" => ("drawing", "ui.workspace_drawing_description", "ui.workspace_drawing_tabs", None),
+        "Print" => ("print", "ui.workspace_print_description", "ui.workspace_print_tabs", None),
         _ => return None,
     };
     Some(WorkspaceStyle { slug, description, tabs, ramp })

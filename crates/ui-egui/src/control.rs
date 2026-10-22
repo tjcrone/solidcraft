@@ -1740,6 +1740,11 @@ fn ui_set(app: &mut SolveApp, p: &Value) -> Outcome {
             {
                 return err(error);
             }
+            if (u.tab == "PRINT") != crate::print_workspace::active(app)
+                && let Err(e) = crate::print_workspace::enter(app, u.tab == "PRINT")
+            {
+                return err(e);
+            }
             u.keep_session_only(&app.ui);
             app.ui = u;
             if !same_visibility(&v, &app.session.visibility) {

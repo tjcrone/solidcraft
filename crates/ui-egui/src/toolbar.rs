@@ -2216,6 +2216,7 @@ fn ribbon_contents(app: &mut SolveApp, ui: &mut egui::Ui, shape: RibbonShape) ->
         let render = crate::render_workspace::active(app);
         let drawing = crate::drawing_workspace::active(app) || crate::workspace::sheet_scope(app);
         let plugin_workspace = app.plugin_workspaces.active_label();
+        let print = crate::print_workspace::active(app);
         let switcher = app_bar::Switcher {
             name: if let Some((name, _)) = plugin_workspace.as_ref() {
                 name
@@ -2223,6 +2224,8 @@ fn ribbon_contents(app: &mut SolveApp, ui: &mut egui::Ui, shape: RibbonShape) ->
                 tr!(app, "ui.render")
             } else if drawing {
                 app.tr_label("Drawing")
+            } else if print {
+                app.tr("ui.print")
             } else {
                 tr!(app, "ui.design")
             },
@@ -2233,6 +2236,8 @@ fn ribbon_contents(app: &mut SolveApp, ui: &mut egui::Ui, shape: RibbonShape) ->
                 "ws_render"
             } else if drawing {
                 "ws_drawing"
+            } else if print {
+                "ws_print"
             } else {
                 "ws_design"
             },
