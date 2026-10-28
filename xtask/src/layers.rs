@@ -45,7 +45,7 @@ pub const TABLE: &[(&str, Class)] = &[
     // the kernel interface: the trait a kernel's adapter implements (docs/design/kernel-layer.md); solidcore-record only
     ("kernel-api", Class::Layer(0)),
     // slicing for 3D printing (no workspace dependencies; the engine hands it meshes)
-    ("manufacture", Class::Layer(0)),
+    ("print", Class::Layer(0)),
     // the derive macros (proc-macro, no workspace dependencies)
     ("derive", Class::Standalone),
     // the 3Dconnexion driver's client API on macOS (no workspace dependencies)
