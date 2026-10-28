@@ -50,7 +50,7 @@ pub const TABLE: &[(&str, Class)] = &[
     // a tiny kernel of its own built against kernel-api alone, proving an adapter outside the tree can hold bodies (PROBE_CRATES); tests only
     ("kernel-probe", Class::Testkit),
     // slicing for 3D printing (no workspace dependencies; the engine hands it meshes)
-    ("manufacture", Class::Layer(0)),
+    ("print", Class::Layer(0)),
     // the derive macros (proc-macro, no workspace dependencies)
     ("derive", Class::Standalone),
     // `msg!`: message ids checked against the English catalog at compile time (proc-macro, no
