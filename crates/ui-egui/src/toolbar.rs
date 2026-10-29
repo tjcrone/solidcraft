@@ -1821,6 +1821,9 @@ struct RibbonPanels<'a> {
     plugins: Option<PluginGroup>,
     /// The last panel is an exit group, pinned at the right.
     exit: bool,
+    /// Print's Slice and Print panel stands at the right end of every Print tab, so it is in the
+    /// same place whichever tab is open.
+    print_actions: bool,
     running: Option<String>,
     /// Galleries of small icons (the `ribbon_small_icons` preference).
     small_icons: bool,
@@ -1984,10 +1987,12 @@ impl<'n> RibbonPanels<'n> {
             buttons,
             all,
         });
+        let print_actions = crate::print_workspace::is_tab(tab) && panels.last().is_some_and(|p| p.panel == "PRINT");
         RibbonPanels {
             panels,
             plugins,
             exit,
+            print_actions,
             running: if app.preferences.ribbon_reveal { running_command(app) } else { None },
             small_icons: app.preferences.ribbon_small_icons,
         }
@@ -2068,6 +2073,7 @@ impl<'n> RibbonPanels<'n> {
             small_icons: self.small_icons,
             accent,
             exit: self.exit,
+            keep_last_right: self.print_actions,
             reveal,
             more_tip,
             handles: RIBBON_HANDLES,
