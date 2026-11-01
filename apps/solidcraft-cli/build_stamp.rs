@@ -37,7 +37,7 @@ pub fn stamp() {
     let has_git = crate_dir.join("../../.git").exists();
     let ask = |args: &[&str]| has_git.then(|| git(&crate_dir, args)).flatten();
     let commit = ask(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".into());
-    let short = ask(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".into());
+    let short = ask(&["rev-parse", "--short=8", "HEAD"]).unwrap_or_else(|| "unknown".into());
     let dirty = ask(&["status", "--porcelain", "--untracked-files=no"]).is_some();
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let (y, m, d) = civil(secs.div_euclid(86_400));
