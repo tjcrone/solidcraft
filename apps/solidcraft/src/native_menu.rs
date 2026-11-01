@@ -210,7 +210,9 @@ fn menu_bar(app: &SolveApp, recent: &[String]) -> MenuBar {
         .collect();
     MenuBar {
         title: "SolidCraft".into(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        // macOS shows "Version <version> (<build>)": the release, then the commit.
+        version: solidcraft_ui_egui::help::VERSION.into(),
+        build: solidcraft_ui_egui::help::COMMIT.into(),
         app: vec![item(&more("ui.preferences"), &FileAction::Settings), item(&more("ui.keyboard_shortcuts"), &FileAction::Shortcuts)],
         quit: item(&format!("{} SolidCraft", solidcraft_ui_egui::tr!(app, "ui.quit")), &FileAction::Quit),
         menus: vec![
