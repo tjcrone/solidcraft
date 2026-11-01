@@ -303,6 +303,12 @@ pub(super) fn layout(app: &mut SolveApp, ui: &mut egui::Ui) {
                                 }
                             });
                         });
+                        ui_kit::row(ui, "", |ui| {
+                            ui.add_enabled_ui(!app.preferences.ribbon_labels, |ui| {
+                                let label = tr!(app, "prefs.big_icons").to_string();
+                                ui_kit::checkbox(ui, &label, &mut app.preferences.ribbon_big_icons);
+                            });
+                        });
                         let response = setting::legacy_surface_toolbar(app, ui).backing_on_hover_text(tr!(app, "prefs.legacy_surface_toolbar_hint"));
                         crate::scenario::publish_target("prefs:legacy_surface_toolbar", response.rect);
                         // Galleries of small icons beside the panels' large buttons (#6165).

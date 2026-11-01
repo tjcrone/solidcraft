@@ -8265,6 +8265,7 @@ mod tests {
             ("ribbon_menus_skip_pinned", json!(true), PAGE_LAYOUT),
             ("ribbon_small_icons", json!(true), PAGE_LAYOUT),
             ("ribbon_help", json!(false), PAGE_LAYOUT),
+            ("ribbon_big_icons", json!(true), PAGE_LAYOUT),
             ("history_sketches", json!("under_feature"), PAGE_LAYOUT),
             ("history_play_button", json!(false), PAGE_LAYOUT),
             ("history_folder_kind_icon", json!(true), PAGE_LAYOUT),
