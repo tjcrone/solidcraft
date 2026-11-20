@@ -2855,14 +2855,7 @@ pub fn run_item(app: &mut SolveApp, item: &Item, at: Pos2) {
         id if matches!(id, "ui.workspace" | "ui.workspace.design" | "ui.workspace.render" | "ui.workspace.drawing" | "ui.workspace.print")
             || id.starts_with("ui.workspace.plugin:") =>
         {
-            // Print and leaving it go through the Print workspace; the rest through upstream's router.
-            let result = p.get("workspace").and_then(Value::as_str).map_or(Ok(()), |workspace| {
-                if workspace == "print" || crate::print_workspace::active(app) {
-                    crate::print_workspace::switch(app, workspace)
-                } else {
-                    crate::workspace::enter(app, workspace)
-                }
-            });
+            let result = p.get("workspace").and_then(Value::as_str).map_or(Ok(()), |workspace| crate::workspace::enter(app, workspace));
             if let Err(error) = result {
                 app.set_status(error, true);
             }
