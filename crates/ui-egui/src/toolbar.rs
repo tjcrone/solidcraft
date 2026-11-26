@@ -1603,7 +1603,7 @@ pub(crate) fn pop_out_ribbon(app: &mut SolveApp, ui: &mut egui::Ui, content: Rec
     let (height, margin) = if render {
         (crate::ui_kit::StageBar::HEIGHT, crate::ui_kit::StageBar::gap(layout))
     } else {
-        (ribbon_height(app.preferences.ribbon_labels), Container::for_layout(layout, Surface::Chrome).gap())
+        (ribbon_height(app.preferences.ribbon_labels, app.preferences.ribbon_big_icons), Container::for_layout(layout, Surface::Chrome).gap())
     };
     let top = reveal_top.unwrap_or(content.top());
     let slide = (height + 2.0 * margin) * (1.0 - fraction);
