@@ -79,6 +79,9 @@ pub struct State {
     pub show_travels: bool,
     /// The address a host was last made for, so a bad address is reported once.
     printer_tried: Option<String>,
+    /// The host made for that address, shared by every open design: each tab has a session of
+    /// its own, and all of them talk to the one printer through the one host.
+    printer: Option<Arc<dyn PrinterHost>>,
     /// The printer job the panels follow: an upload, a cancel, a pause, a resume or a heat.
     pub job: Option<Job>,
     /// The "start printing?" question is open.
@@ -225,6 +228,7 @@ impl Default for State {
             top_layer: None,
             show_travels: false,
             printer_tried: None,
+            printer: None,
             job: None,
             confirm_print: false,
             slot: Arc::new(Mutex::new(None)),
@@ -483,7 +487,9 @@ pub fn start(app: &mut SolveApp, id: &str) {
     }
 }
 
-/// Install (or drop) the printer host for the settings' address, when it changed.
+/// Install (or drop) the printer host for the settings' address in the design on screen. The
+/// host is made once for an address and given to every design shown after that, so a design
+/// in a tab of its own has the printer too.
 fn sync_printer(app: &mut SolveApp) {
     let url = app.print_workspace.settings.printer_url.trim().trim_end_matches('/').to_string();
     let current = app.session.printer_host().map(|h| h.info().url);
@@ -492,19 +498,24 @@ fn sync_printer(app: &mut SolveApp) {
             app.session.set_printer_host(None);
         }
         app.print_workspace.printer_tried = None;
+        app.print_workspace.printer = None;
         return;
     }
-    if current.as_deref() == Some(url.as_str()) || app.print_workspace.printer_tried.as_deref() == Some(url.as_str()) {
+    if current.as_deref() == Some(url.as_str()) {
         return;
     }
-    app.print_workspace.printer_tried = Some(url.clone());
-    let Some(make) = app.services.printer_host.clone() else { return };
-    match make(&url) {
-        Ok(host) => app.session.set_printer_host(Some(host)),
-        Err(e) => {
-            app.session.set_printer_host(None);
-            app.set_status(e, true);
+    if app.print_workspace.printer_tried.as_deref() != Some(url.as_str()) {
+        app.print_workspace.printer_tried = Some(url.clone());
+        app.print_workspace.printer = None;
+        let Some(make) = app.services.printer_host.clone() else { return };
+        match make(&url) {
+            Ok(host) => app.print_workspace.printer = Some(host),
+            Err(e) => app.set_status(e, true),
         }
+    }
+    let host = app.print_workspace.printer.clone();
+    if host.is_some() || current.is_some() {
+        app.session.set_printer_host(host);
     }
 }
 

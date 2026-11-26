@@ -361,6 +361,66 @@ fn print_from_the_ribbon_asks_first() {
     assert_eq!(*host.0.lock().unwrap_or_else(|e| e.into_inner()), 0, "nothing was sent before the answer");
 }
 
+/// Every open design has the printer: a design opened in a tab of its own gets the host the
+/// first one got, made once. Only the first design of a run used to have it, so a second one
+/// said "No printer set up" with the address filled in.
+#[test]
+fn a_design_in_a_second_tab_has_the_printer_too() {
+    use solidcraft_engine::printer_host::{CameraFrame, JobState, PrinterHost, PrinterInfo, PrinterStatus, Webcam};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    /// A printer at an address that answers nothing.
+    struct At(String);
+    impl PrinterHost for At {
+        fn info(&self) -> PrinterInfo {
+            PrinterInfo { name: "test".into(), url: self.0.clone() }
+        }
+        fn webcams(&self) -> Vec<Webcam> {
+            Vec::new()
+        }
+        fn script(&self, _gcode: &str) -> Result<u64, String> {
+            Err("not in this test".into())
+        }
+        fn watch_camera(&self, _url: &str, _on: bool) {}
+        fn camera_frame(&self) -> Result<Option<CameraFrame>, String> {
+            Ok(None)
+        }
+        fn upload(&self, _name: &str, _gcode: Vec<u8>, _start: bool) -> Result<u64, String> {
+            Err("not in this test".into())
+        }
+        fn cancel_print(&self) -> Result<u64, String> {
+            Err("not in this test".into())
+        }
+        fn job(&self, _id: u64) -> Option<JobState> {
+            None
+        }
+        fn status(&self) -> PrinterStatus {
+            PrinterStatus::default()
+        }
+    }
+    let made = Arc::new(AtomicU32::new(0));
+    let count = made.clone();
+    let make: MakePrinterHost = Arc::new(move |url: &str| {
+        count.fetch_add(1, Ordering::Relaxed);
+        Ok(Arc::new(At(url.to_string())) as Arc<dyn PrinterHost>)
+    });
+    let mut app = SolveApp::new(solidcraft_engine::Session::default(), crate::Services { printer_host: Some(make), ..Default::default() });
+    app.print_workspace.settings.printer_url = "http://test/".into();
+    let url = |app: &SolveApp| app.session.printer_host().map(|h| h.info().url);
+    sync_printer(&mut app);
+    assert_eq!(url(&app).as_deref(), Some("http://test"), "the first design");
+    crate::documents::open_tab(&mut app, solidcraft_engine::Session::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(url(&app), None, "a new tab starts without it");
+    sync_printer(&mut app);
+    assert_eq!(url(&app).as_deref(), Some("http://test"), "the second design");
+    crate::documents::switch(&mut app, 0);
+    sync_printer(&mut app);
+    assert_eq!(url(&app).as_deref(), Some("http://test"), "back on the first");
+    assert_eq!(made.load(Ordering::Relaxed), 1, "one host for both");
+    app.print_workspace.settings.printer_url.clear();
+    sync_printer(&mut app);
+    assert_eq!(url(&app), None, "an emptied address drops it");
+}
+
 /// A number typed into the Print workspace's settings card lands whole, as one change: the first
 /// key press used to turn the field into an override, which rebuilt its row and took the focus,
 /// so "50" became 5.
