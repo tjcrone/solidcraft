@@ -518,6 +518,7 @@ fn groups(app: &mut SolveApp, ui: &mut egui::Ui, rect: egui::Rect, workspace: &W
         small_icons: false,
         accent: crate::workspace::tab_accent(&t, &app.ui.tab),
         exit: false,
+        keep_last_right: false,
         reveal: None,
         more_tip: solidcraft_ui_text::tr_label("More toolbar panels"),
         handles: crate::toolbar::RIBBON_HANDLES,
