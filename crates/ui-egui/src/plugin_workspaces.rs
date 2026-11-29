@@ -442,6 +442,7 @@ fn groups(app: &mut SolveApp, ui: &mut egui::Ui, rect: egui::Rect, workspace: &W
     use crate::ui_kit::BackingTooltipExt as _;
     let t = solidcraft_theme::Tokens::get();
     let labels = app.preferences.ribbon_labels;
+    let big_icons = !labels && app.preferences.ribbon_big_icons;
     let built: Vec<(String, Vec<EntryButton>)> = tab
         .groups
         .iter()
@@ -489,6 +490,8 @@ fn groups(app: &mut SolveApp, ui: &mut egui::Ui, rect: egui::Rect, workspace: &W
                         icon: &b.icon,
                         size: if labels {
                             ribbon::ButtonSize { width: ribbon::button_width(ui.painter(), &b.label), min_width: ribbon::BUTTON_MIN_WIDTH }
+                        } else if big_icons {
+                            ribbon::ButtonSize { width: ribbon::BIG_ICON_BUTTON_WIDTH, min_width: ribbon::BIG_ICON_BUTTON_WIDTH }
                         } else {
                             ribbon::ButtonSize { width: 40.0, min_width: 40.0 }
                         },
@@ -514,6 +517,7 @@ fn groups(app: &mut SolveApp, ui: &mut egui::Ui, rect: egui::Rect, workspace: &W
             })
             .collect(),
         labels,
+        big_icons,
         accent: crate::workspace::tab_accent(&t, &app.ui.tab),
         exit: false,
         keep_last_right: false,
