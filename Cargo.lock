@@ -7446,7 +7446,7 @@ dependencies = [
 [[package]]
 name = "sx-boostvoronoi"
 version = "0.12.1"
-source = "git+https://github.com/tjcrone/slicerx?branch=fix%2Fconcentric-gaps#5f555e0fd0b42132b6575fe50cc84eaa40c30f7b"
+source = "git+https://github.com/tjcrone/slicerx?branch=fix%2Fconcentric-gaps#8f63e8ee42df021f55278bf53c9bc2d2a79613d3"
 dependencies = [
  "approx",
  "libm",
@@ -7462,7 +7462,7 @@ dependencies = [
 [[package]]
 name = "sx-core"
 version = "0.2.10"
-source = "git+https://github.com/tjcrone/slicerx?branch=fix%2Fconcentric-gaps#5f555e0fd0b42132b6575fe50cc84eaa40c30f7b"
+source = "git+https://github.com/tjcrone/slicerx?branch=fix%2Fconcentric-gaps#8f63e8ee42df021f55278bf53c9bc2d2a79613d3"
 dependencies = [
  "libm",
  "miniz_oxide 0.9.1",
@@ -7478,7 +7478,7 @@ dependencies = [
 [[package]]
 name = "sx-cpp-map"
 version = "0.2.0"
-source = "git+https://github.com/tjcrone/slicerx?branch=fix%2Fconcentric-gaps#5f555e0fd0b42132b6575fe50cc84eaa40c30f7b"
+source = "git+https://github.com/tjcrone/slicerx?branch=fix%2Fconcentric-gaps#8f63e8ee42df021f55278bf53c9bc2d2a79613d3"
 dependencies = [
  "smallvec",
  "thiserror 2.0.21",
@@ -7487,7 +7487,7 @@ dependencies = [
 [[package]]
 name = "sx-i-overlay"
 version = "9.0.0"
-source = "git+https://github.com/tjcrone/slicerx?branch=fix%2Fconcentric-gaps#5f555e0fd0b42132b6575fe50cc84eaa40c30f7b"
+source = "git+https://github.com/tjcrone/slicerx?branch=fix%2Fconcentric-gaps#8f63e8ee42df021f55278bf53c9bc2d2a79613d3"
 dependencies = [
  "i_float",
  "i_key_sort",
