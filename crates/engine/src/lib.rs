@@ -5738,6 +5738,9 @@ impl Session {
             defer_edit_refresh: false,
             deferred_edits: Vec::new(),
             deferred_dirty: false,
+            // Links are inspected, never sliced or sent to a printer.
+            print_slice: None,
+            printer_host: None,
             doc: Arc::clone(&self.doc),
             model: Model::default(),
             undo: Vec::new(),
