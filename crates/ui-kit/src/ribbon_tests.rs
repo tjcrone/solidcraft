@@ -643,6 +643,7 @@ fn split_button_parts_are_separated_without_overlap() {
             accent: solidcraft_theme::TabAccent::for_ramp(&t, solidcraft_theme::AccentRamp::Main),
             exit: false,
             keep_last_right: false,
+            big_icons: false,
             reveal: None,
             more_tip: "More",
             handles: HANDLES,
