@@ -589,7 +589,7 @@ fn field_row(app: &mut SolveApp, ui: &mut egui::Ui, field: &'static Field, refus
             }
             Kind::Choice(options) => {
                 let value = as_text(&current);
-                let shown = options.iter().find(|(v, _)| *v == value).map_or(value.clone(), |(_, l)| app.tr(l).to_string());
+                let shown = options.iter().find(|(v, _)| *v == value).map_or(value.clone(), |(_, l)| app.tr_by_id(l).to_string());
                 let mut picked: Option<&'static str> = None;
                 // A choice takes the width it is given: leave the reset button its room in the card.
                 let width = (ui.available_width() - ui.spacing().interact_size.y - 2.0 * ui.spacing().item_spacing.x).max(t.control_height);
@@ -598,7 +598,7 @@ fn field_row(app: &mut SolveApp, ui: &mut egui::Ui, field: &'static Field, refus
                         ui.set_max_width(width);
                         ui_kit::dropdown_menu(ui, ("print_setting", field.key), &shown, |ui| {
                             for (option, label) in options {
-                                if ui_kit::list_picker(ui, option, solidcraft_ui_text::tr(label), *option == value).clicked() {
+                                if ui_kit::list_picker(ui, option, solidcraft_ui_text::tr_by_id(label), *option == value).clicked() {
                                     picked = Some(option);
                                     ui.close();
                                 }
