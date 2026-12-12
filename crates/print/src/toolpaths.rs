@@ -6,6 +6,8 @@
 //! The travel moves are not stored: within a layer the head travels from the last point of one
 //! path to the first point of the next ([`Layer::travels`]).
 
+use cad_geom::det::DetMath;
+
 /// What a path prints, in the order the slicer's `;TYPE:` labels name them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Feature {
@@ -118,7 +120,7 @@ pub struct Path {
 impl Path {
     /// The printed length of the path, millimetres.
     pub fn length_mm(&self) -> f64 {
-        self.points.windows(2).map(|w| f64::from((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))).sum()
+        self.points.windows(2).map(|w| f64::from((w[1][0] - w[0][0]).det_hypot(w[1][1] - w[0][1]))).sum()
     }
 
     /// Straight segments the path is made of.
@@ -161,7 +163,7 @@ pub struct FileBead {
 
 impl FileBead {
     pub fn length_mm(&self) -> f64 {
-        self.points.windows(2).map(|w| f64::from((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))).sum()
+        self.points.windows(2).map(|w| f64::from((w[1][0] - w[0][0]).det_hypot(w[1][1] - w[0][1]))).sum()
     }
 }
 

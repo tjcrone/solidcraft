@@ -3,6 +3,7 @@
 //! engine's own safety checks before and after the slice so nothing that could reach outside the
 //! printer's volume is ever written.
 
+use cad_geom::det::DetMath;
 use serde_json::Value;
 use sx_core::api::{self, Mesh, MeshPart, Plate, PrintConfig, SliceOptions};
 use sx_core::preflight;
@@ -46,7 +47,7 @@ impl Slicer for SxSlicer {
         if job.placement.rotation_deg != 0.0
             && let Some(c) = crate::footprint_centre(job.parts)
         {
-            let (sin, cos) = job.placement.rotation_deg.to_radians().sin_cos();
+            let (sin, cos) = job.placement.rotation_deg.to_radians().det_sin_cos();
             for p in parts.iter_mut().flat_map(|p| p.positions.iter_mut()) {
                 let (dx, dy) = (p[0] - c[0], p[1] - c[1]);
                 p[0] = c[0] + dx * cos - dy * sin;
@@ -152,7 +153,7 @@ fn toolpaths(out: &api::SliceOutput) -> Toolpaths {
 /// step was two end caps facing each other with a gap between them. `pieces` are paths with their
 /// first and last points in the engine's integer units, so "exactly" is exact.
 pub(crate) fn join_touching(pieces: impl IntoIterator<Item = (Path, [i32; 2], [i32; 2])>) -> Vec<Path> {
-    let length = |p: &Path| p.points.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum::<f32>();
+    let length = |p: &Path| p.points.windows(2).map(|w| (w[1][0] - w[0][0]).det_hypot(w[1][1] - w[0][1])).sum::<f32>();
     // Each path out, with its pieces' width times length and their length.
     let mut out: Vec<(Path, f32, f32)> = Vec::new();
     let mut end: Option<[i32; 2]> = None;

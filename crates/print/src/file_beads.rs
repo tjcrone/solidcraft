@@ -7,13 +7,15 @@
 //! The regions read are the start block (before the first `;LAYER_CHANGE`) and the end block
 //! (after the engine's `; end` line). What the printer's own macros extrude is not in the file.
 
+use cad_geom::det::DetMath;
+
 use crate::toolpaths::FileBead;
 
 /// Reads `gcode` for extruding moves inside `bed` (`[min_x, min_y, max_x, max_y]` mm) outside the
 /// sliced layers. `filament_diameter` (mm) turns the extruded length into a bead width.
 pub fn read(gcode: &[u8], bed: [f32; 4], filament_diameter: f32) -> Vec<FileBead> {
     const TOLERANCE: f64 = 0.01;
-    let area = f64::from(filament_diameter.clamp(0.5, 5.0)).powi(2) * std::f64::consts::FRAC_PI_4;
+    let area = f64::from(filament_diameter.clamp(0.5, 5.0)).det_powi(2) * std::f64::consts::FRAC_PI_4;
     let inside = |x: f64, y: f64| {
         x >= f64::from(bed[0]) - TOLERANCE
             && x <= f64::from(bed[2]) + TOLERANCE
@@ -80,7 +82,7 @@ pub fn read(gcode: &[u8], bed: [f32; 4], filament_diameter: f32) -> Vec<FileBead
                     continue;
                 }
                 let ([Some(x0), Some(y0), Some(z0)], [Some(x1), Some(y1), Some(z1)]) = (from, pos) else { continue };
-                let len = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
+                let len = ((x1 - x0).det_powi(2) + (y1 - y0).det_powi(2)).sqrt();
                 if len < 1e-3 || !inside(x0, y0) || !inside(x1, y1) {
                     continue;
                 }

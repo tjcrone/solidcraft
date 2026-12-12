@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use egui::{Color32, Sense, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_engine::geom::Aabb3;
 use solidcraft_engine::geom::prelude::*;
@@ -464,7 +465,7 @@ pub fn bounds(app: &SolveApp) -> Option<Aabb3> {
     let o = prepare_offset(app).unwrap_or([0.0; 3]);
     let shift = Vec3::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2]));
     // A turned part reaches as far as its footprint's half diagonal in any direction.
-    let reach = b.size().x.hypot(b.size().y) / 2.0;
+    let reach = b.size().x.det_hypot(b.size().y) / 2.0;
     let c = b.center() + shift;
     let mut a = Aabb3::default();
     a.add(Vec3::new(c.x - reach, c.y - reach, b.min.z + shift.z));
@@ -1146,7 +1147,7 @@ fn shell(app: &SolveApp, gpu: &mut GpuScene, offset: [f32; 3]) {
     let c = gpu.color([t.text_dim.r(), t.text_dim.g(), t.text_dim.b(), SHELL_ALPHA]);
     // Turned as the slice turned it: about the footprint's centre, before the offset.
     let about = scene.bounds.center().to_f32();
-    let (sin, cos) = (app.session.doc.print.placement.rotation as f32).to_radians().sin_cos();
+    let (sin, cos) = (app.session.doc.print.placement.rotation as f32).to_radians().det_sin_cos();
     let mut bytes = 0usize;
     for body in &scene.meshes {
         for triangle in &body.mesh.triangles {
@@ -1192,7 +1193,7 @@ fn prepared_scene(app: &SolveApp) -> Result<GpuScene, String> {
     offset[0] += shift[0] as f32;
     offset[1] += shift[1] as f32;
     let c = scene.bounds.center().to_f32();
-    let (sin, cos) = (app.session.doc.print.placement.rotation as f32).to_radians().sin_cos();
+    let (sin, cos) = (app.session.doc.print.placement.rotation as f32).to_radians().det_sin_cos();
     let turn = |v: [f32; 3], about: [f32; 2]| {
         let (dx, dy) = (v[0] - about[0], v[1] - about[1]);
         [about[0] + dx * cos - dy * sin, about[1] + dx * sin + dy * cos, v[2]]
@@ -1426,7 +1427,7 @@ fn piece_tris(prof: &Profile, piece: &Piece) -> Vec<Tri> {
             }
         }
         Piece::Join { degrees, left } => {
-            let (s, c) = f32::from(degrees).to_radians().sin_cos();
+            let (s, c) = f32::from(degrees).to_radians().det_sin_cos();
             join_tris(&mut out, prof, [0.0, 0.0], [1.0, 0.0], [c, if left { s } else { -s }]);
         }
         Piece::Cap { forward } => {
@@ -1453,7 +1454,7 @@ fn join_tris(out: &mut Vec<Tri>, prof: &Profile, v: [f32; 2], d0: [f32; 2], d1: 
     // The side normal sweeps from n0 to n1 through the outside of the turn.
     let sweep = if side > 0.0 { -angle } else { angle };
     let normal_at = |t: f32| {
-        let (s, co) = (sweep * t).sin_cos();
+        let (s, co) = (sweep * t).det_sin_cos();
         [n0[0] * co - n0[1] * s, n0[0] * s + n0[1] * co]
     };
     let run = prof.side(side);
@@ -1564,7 +1565,7 @@ impl Profile {
         let flat = (half - a).max(0.0);
         // A point of the arc on one side, `t` degrees up from the bead's widest line.
         let arc = |t: f32, side: f32| -> [f32; 2] {
-            let (sin, cos) = t.to_radians().sin_cos();
+            let (sin, cos) = t.to_radians().det_sin_cos();
             [side * (flat + a * cos), mid + b * sin]
         };
         Self {
@@ -1622,7 +1623,7 @@ impl Profile {
 }
 
 fn unit2(v: [f32; 2]) -> [f32; 2] {
-    let l = v[0].hypot(v[1]);
+    let l = v[0].det_hypot(v[1]);
     if l > 1e-12 { [v[0] / l, v[1] / l] } else { [1.0, 0.0] }
 }
 
@@ -1634,7 +1635,7 @@ fn unit(v: [f32; 3]) -> [f32; 3] {
 /// The unit direction and left normal of `a → b`, or `None` for a zero-length step.
 fn direction(a: [f32; 2], b: [f32; 2]) -> Option<([f32; 2], [f32; 2])> {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let len = dx.hypot(dy);
+    let len = dx.det_hypot(dy);
     (len > 1e-6).then(|| ([dx / len, dy / len], [-dy / len, dx / len]))
 }
 
@@ -1709,7 +1710,7 @@ fn file_bead(inst: &mut Instancer, bead: &solidcraft_engine::print::FileBead, fi
 
 /// The angle between two unit directions, radians.
 fn turn(d0: [f32; 2], d1: [f32; 2]) -> f32 {
-    (d0[0] * d1[0] + d0[1] * d1[1]).clamp(-1.0, 1.0).acos()
+    (d0[0] * d1[0] + d0[1] * d1[1]).clamp(-1.0, 1.0).det_acos()
 }
 
 /// Whether a corner turning `angle` gets a join: every corner that turns at all. A gap left on

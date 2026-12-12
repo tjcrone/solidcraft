@@ -179,7 +179,7 @@ fn every_corner_that_turns_gets_a_join_however_gentle() {
     // A chord of a fine curve turns a degree or so: left open, its outside gap shows as a dark seam
     // across the bead up close. Only a step straight on (under STRAIGHT_ON) goes without.
     let turned = |degrees: f32| {
-        let (s, c) = degrees.to_radians().sin_cos();
+        let (s, c) = degrees.to_radians().det_sin_cos();
         one_layer(vec![[0.0, 0.0], [10.0, 0.0], [10.0 + 10.0 * c, 10.0 * s]])
     };
     assert_eq!(placements(&scene_of(&turned(1.0), false)), 5);
@@ -191,7 +191,7 @@ fn every_corner_that_turns_gets_a_join_however_gentle() {
     let fan = scene.instanced.iter().find(|m| !is_run(m) && m.tris.bounds[1][0] > 0.0 && m.tris.bounds[0][1] < -0.1).map(|m| m.tris.bounds);
     let reach = fan.unwrap_or_else(|| panic!("no fan"))[1][0];
     let step = f32::from(FAN_STEP_DEGREES).to_radians();
-    assert!((reach - 0.21 * step.sin()).abs() < 1e-4, "the fan reaches {reach} mm ahead");
+    assert!((reach - 0.21 * step.det_sin()).abs() < 1e-4, "the fan reaches {reach} mm ahead");
     assert_eq!(fan_degrees(0.25f32.to_radians()), FAN_STEP_DEGREES);
     assert_eq!(fan_degrees(3.0f32.to_radians()), 4);
     assert_eq!(fan_degrees(180.0f32.to_radians()), 180);
