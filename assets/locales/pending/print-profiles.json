@@ -1,0 +1,32 @@
+{
+  "en": {
+    "cmd.print.profile.save": "Save Print Profile to Library",
+    "cmd.print.profile.use": "Use Print Profile",
+    "cmd.print.profiles": "Print Profiles",
+    "print.advanced_kind": "Profile",
+    "print.kind_nozzle": "Nozzle",
+    "print.kind_process": "Process",
+    "print.page_setup": "Setup",
+    "print.profile_cancel": "Cancel",
+    "print.profile_changed": "{n} changed from the library",
+    "print.profile_choose": "Choose…",
+    "print.profile_name": "New profile name",
+    "print.profile_none": "The library has none yet.",
+    "print.profile_not_in_library": "Not in the library",
+    "print.profile_save": "Save to library",
+    "print.profile_save_as": "Save as…",
+    "print.profile_save_hint": "Write this design's values over the library's profile of the same name.",
+    "print.profile_save_named": "Save",
+    "print.profile_saved": "Saved {name} to the print library",
+    "print.profile_update": "Update from library",
+    "print.profile_update_hint": "Replace this design's copy with the library's profile of the same name.",
+    "print.reset_all_library": "Reset all to the library",
+    "print.reset_all_library_hint": "Set every changed setting of this design back to the library's value.",
+    "print.reset_to_library": "Back to the library's value",
+    "print.setup_help": "Choosing a profile copies it from the print library into this design. Changes stay in the design until you save them to the library.",
+    "print.setup_no_library": "The print library's folder could not be found.",
+    "print.source_changed": "From the {profile} profile; the library has {value}",
+    "print.source_library_none": "no value",
+    "print.source_profile": "From the {profile} profile"
+  }
+}

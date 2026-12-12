@@ -4,7 +4,10 @@
 //! `print.save` writes its G-code, so neither runs the engine again. There is no dialog; the Print
 //! workspace, scripts, the CLI and the control channel all run these commands.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value, json};
+use solidcraft_doc::print_settings::{KINDS, PrintSettings, Profile};
 use solidcraft_print::{Job, MAX_CONFIG_BYTES, Part, Slicer, Toolpaths};
 
 use super::CommandSpec;
@@ -33,6 +36,9 @@ const WEBCAMS: &str = "print.webcams";
 const SETTINGS_GET: &str = "print.settings.get";
 const SETTINGS_SET: &str = "print.settings.set";
 const SETTINGS_CLEAR: &str = "print.settings.clear";
+const PROFILES: &str = "print.profiles";
+const PROFILE_USE: &str = "print.profile.use";
+const PROFILE_SAVE: &str = "print.profile.save";
 const PLACE: &str = "print.place";
 const BED: &str = "print.bed";
 const REFRESH: &str = "print.refresh";
@@ -90,12 +96,23 @@ pub static COMMANDS: &[CommandSpec] = &[
         "No parameters → webcams: [{name, stream_url, snapshot_url, enabled, rotation, flip_horizontal, flip_vertical}], as the printer lists them",
     ),
     CommandSpec::new(SETTINGS_GET, "Read Print Settings", settings_get).noundo().doc_only().icon("settings").params(
-        "config?: path, or [paths], of the settings files; keys?: [names] (default: the design's overrides and every key of the files) → settings: {key: {value, source: design | file | default, file?}}, overlay: {key: value} (the design's own overrides)",
+        "library?: the print library's folder, to compare the design's profiles with; config?: path, or [paths], of settings files read under the design's own; keys?: [names] (default: every key the design or the files hold) → settings: {key: {value, source: printer | nozzle | filament | process (the design's profile of that kind) | design (an older override) | file | default, file?, changed (it differs from the library's profile of the same name), library? (the library's value when it differs)}}, profiles: {kind: {name, keys, in_library (null without library), changed}}, overlay: {key: value} (older overrides no profile holds)",
     ),
     CommandSpec::new(SETTINGS_SET, "3D Print Settings", settings_set).doc_only().icon("settings").params(
-        "set: {key: value} (OrcaSlicer key names; a null value removes the override) → overlay: {key: value}. Saved in the design; print.slice lays them over the settings files",
+        "set: {key: value} (OrcaSlicer key names); kind?: printer | nozzle | filament | process, the profile a key goes into when none holds it yet → overlay: {key: value}. A key is changed in the design's profile that holds it. A design without profiles keeps the keys as overrides, where a null value removes one. Saved in the design",
     ),
-    CommandSpec::new(SETTINGS_CLEAR, "Clear Print Settings", settings_clear).doc_only().icon("delete").params("keys?: [names] (default: all) → overlay: {key: value}"),
+    CommandSpec::new(SETTINGS_CLEAR, "Reset Print Settings", settings_clear).doc_only().icon("delete").params(
+        "keys?: [names] (default: all); library?: the print library's folder → overlay: {key: value}. An older override is removed; a key of a profile goes back to the value the library's profile of the same name holds, which needs library",
+    ),
+    CommandSpec::new(PROFILES, "Print Profiles", profiles).noundo().doc_only().icon("list").params(
+        "library: the print library's folder (printers/, nozzles/, filaments/ and processes/ in it, one JSON file of slicer keys per profile, named as the profile) → library: {kind: [names]}, design: {kind: {name, keys, in_library, changed: [keys that differ from the library's profile]}}",
+    ),
+    CommandSpec::new(PROFILE_USE, "Use Print Profile", profile_use).doc_only().icon("settings").params(
+        "library: the print library's folder; profiles: {kind: name} for printer, nozzle, filament and process, any of them → design: {kind: name}. Copies each named profile from the library into the design, replacing the whole profile of that kind; the design then slices with its own copy. Taking the name the design already has updates it from the library. Refused when a key would be in two profiles",
+    ),
+    CommandSpec::new(PROFILE_SAVE, "Save Print Profile", profile_save).doc_only().icon("save").params(
+        "library: the print library's folder; kind: printer | nozzle | filament | process; name?: save it as this profile (the design's profile takes the name); overwrite?: bool, needed to replace another profile with name → path, name, keys. Writes the design's profile of that kind into the library",
+    ),
     CommandSpec::new(PLACE, "Place on Bed", place).doc_only().at("PREPARE", "PLACE").icon("print_centre_on_bed").params(
         "x?: mm from the bed's centre; y?: mm; rotation?: degrees about Z, about the design's footprint centre; centre?: true puts it back in the middle, unturned → placement: {x, y, rotation}. Saved in the design; print.slice puts the design there",
     ),
@@ -145,47 +162,184 @@ fn bed(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"bed": bed, "printable_height": printable_height, "placement": s.doc.print.placement}))
 }
 
+/// The print library's folder a command names: an absolute path, without a trailing separator.
+fn library_dir(p: &Value, cmd: &str) -> Result<Option<String>> {
+    match p.get("library") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(x)) if !x.trim().is_empty() && x.len() < 4096 && std::path::Path::new(x.trim()).is_absolute() => {
+            Ok(Some(x.trim().trim_end_matches(['/', '\\']).to_string()))
+        }
+        Some(_) => Err(bad(cmd, "`library` must be the absolute path of the print library's folder")),
+    }
+}
+
+fn required_library(p: &Value, cmd: &str) -> Result<String> {
+    library_dir(p, cmd)?.ok_or_else(|| bad(cmd, "`library` is required: the absolute path of the print library's folder"))
+}
+
+/// One of the four kinds of profile, as the document names them.
+fn profile_kind(kind: &str, cmd: &str) -> Result<&'static str> {
+    KINDS.iter().copied().find(|k| *k == kind).ok_or_else(|| bad(cmd, format!("`{kind}` is not a kind of profile (printer, nozzle, filament or process)")))
+}
+
+/// The library's folder of a kind of profile.
+fn kind_folder(kind: &str) -> &'static str {
+    match kind {
+        "printer" => "printers",
+        "nozzle" => "nozzles",
+        "filament" => "filaments",
+        _ => "processes",
+    }
+}
+
+fn profile_file(library: &str, kind: &str, name: &str) -> String {
+    format!("{library}/{}/{name}.json", kind_folder(kind))
+}
+
+/// The library's profile of this kind and name: its slicer keys, or `None` when the library has
+/// no such file. A file that is not a flat JSON object of settings is an error.
+fn read_profile(library: &str, kind: &str, name: &str, cmd: &str) -> Result<Option<BTreeMap<String, Value>>> {
+    Profile::validate_name(name).map_err(|e| bad(cmd, e.to_string()))?;
+    let path = profile_file(library, kind, name);
+    if !solidcraft_io::vfs::is_file(&path) {
+        return Ok(None);
+    }
+    let bytes = solidcraft_io::vfs::read(&path, MAX_CONFIG_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let map = match serde_json::from_slice::<Value>(&bytes) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) => return Err(bad(cmd, format!("{path}: a profile is a JSON object of setting keys"))),
+        Err(e) => return Err(bad(cmd, format!("{path}: {e}"))),
+    };
+    for (key, value) in &map {
+        PrintSettings::validate_key(key).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
+        PrintSettings::validate_value(key, value).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
+    }
+    Ok(Some(map.into_iter().collect()))
+}
+
+/// The names of the library's profiles of a kind, sorted; none when the folder is not there.
+fn library_names(library: &str, kind: &str) -> Vec<String> {
+    let dir = format!("{library}/{}", kind_folder(kind));
+    let mut names: Vec<String> = solidcraft_io::vfs::files_in(&dir, 1000)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|path| {
+            let path = std::path::Path::new(path);
+            let json = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json"));
+            path.file_stem().and_then(|s| s.to_str()).filter(|_| json).map(str::to_string)
+        })
+        .filter(|name| Profile::validate_name(name).is_ok())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The keys whose values differ between the design's profile and the library's, or that only
+/// one of them holds.
+fn changed_keys(design: &BTreeMap<String, Value>, library: &BTreeMap<String, Value>) -> Vec<String> {
+    let mut keys: Vec<String> = design.iter().filter(|(k, v)| library.get(*k) != Some(v)).map(|(k, _)| k.clone()).collect();
+    keys.extend(library.keys().filter(|k| !design.contains_key(*k)).cloned());
+    keys.sort();
+    keys
+}
+
+/// The library's copy of each profile the design holds, by kind; `None` where it has none (or no
+/// library was named, or its file can't be read as a profile).
+fn library_copies(s: &Session, library: Option<&str>, cmd: &str) -> BTreeMap<&'static str, Option<BTreeMap<String, Value>>> {
+    s.doc
+        .print
+        .profiles()
+        .map(|(kind, profile)| {
+            let found = match library {
+                Some(library) if !profile.is_empty() => read_profile(library, kind, &profile.name, cmd).ok().flatten(),
+                _ => None,
+            };
+            (kind, found)
+        })
+        .collect()
+}
+
 fn settings_get(s: &mut Session, p: &Value) -> Result<Value> {
     let (files, from) = config_files(p, SETTINGS_GET)?;
-    let overlay = &s.doc.print.overlay;
+    let library = library_dir(p, SETTINGS_GET)?;
+    let print = &s.doc.print;
+    let copies = library_copies(s, library.as_deref(), SETTINGS_GET);
     let keys: Vec<String> = match p.get("keys") {
-        None | Some(Value::Null) => files.keys().chain(overlay.keys()).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
+        None | Some(Value::Null) => files.keys().cloned().chain(print.merged().into_keys()).collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
         Some(Value::Array(list)) => {
             list.iter().map(|k| k.as_str().map(str::to_string).ok_or_else(|| bad(SETTINGS_GET, "`keys` must be names"))).collect::<Result<_>>()?
         }
         Some(_) => return Err(bad(SETTINGS_GET, "`keys` must be a list of names")),
     };
-    if keys.len() > 2000 {
+    if keys.len() > 4000 {
         return Err(bad(SETTINGS_GET, "too many keys"));
     }
     let mut settings = Map::new();
     for key in keys {
-        let entry = if let Some(v) = overlay.get(&key) {
-            json!({"value": v, "source": "design"})
+        let entry = if let Some(v) = print.overlay.get(&key) {
+            json!({"value": v, "source": "design", "changed": false})
+        } else if let Some((kind, v)) = print.kind_of(&key).and_then(|kind| Some((kind, print.profile(kind)?.settings.get(&key)?))) {
+            match copies.get(kind).and_then(Option::as_ref) {
+                Some(library) if library.get(&key) != Some(v) => {
+                    json!({"value": v, "source": kind, "changed": true, "library": library.get(&key)})
+                }
+                _ => json!({"value": v, "source": kind, "changed": false}),
+            }
         } else if let Some(v) = files.get(&key) {
-            json!({"value": v, "source": "file", "file": from.get(&key)})
+            json!({"value": v, "source": "file", "file": from.get(&key), "changed": false})
         } else {
-            json!({"value": Value::Null, "source": "default"})
+            json!({"value": Value::Null, "source": "default", "changed": false})
         };
         settings.insert(key, entry);
     }
-    Ok(json!({"settings": settings, "overlay": overlay}))
+    let mut profiles = Map::new();
+    for (kind, profile) in print.profiles() {
+        let copy = copies.get(kind).and_then(Option::as_ref);
+        profiles.insert(
+            kind.to_string(),
+            json!({
+                "name": profile.name,
+                "keys": profile.settings.len(),
+                "in_library": library.as_ref().map(|_| copy.is_some()),
+                "changed": copy.map_or(0, |library| changed_keys(&profile.settings, library).len()),
+            }),
+        );
+    }
+    Ok(json!({"settings": settings, "profiles": profiles, "overlay": print.overlay}))
 }
 
 fn settings_set(s: &mut Session, p: &Value) -> Result<Value> {
-    use solidcraft_doc::print_settings::PrintSettings;
     let set = p.get("set").and_then(Value::as_object).ok_or_else(|| bad(SETTINGS_SET, "`set` must be an object of settings"))?;
     if set.is_empty() {
         return Err(bad(SETTINGS_SET, "`set` is empty"));
     }
+    let fallback = match p.get("kind") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(kind)) => Some(profile_kind(kind, SETTINGS_SET)?),
+        Some(_) => return Err(bad(SETTINGS_SET, "`kind` must be printer, nozzle, filament or process")),
+    };
     let mut settings = (*s.doc.print).clone();
+    // A design without profiles (an older one, or a script's) keeps its keys as overrides.
+    let profiled = settings.profiles().any(|(_, profile)| !profile.is_empty());
     for (key, value) in set {
         PrintSettings::validate_key(key).map_err(|e| bad(SETTINGS_SET, e.to_string()))?;
+        let held = settings.kind_of(key);
         if value.is_null() {
+            if held.is_some() {
+                return Err(bad(SETTINGS_SET, format!("`{key}` is a setting of the design's {} profile and can't be removed; print.settings.clear sets it back to the library's value", held.unwrap_or_default())));
+            }
             settings.overlay.remove(key);
-        } else {
-            PrintSettings::validate_value(key, value).map_err(|e| bad(SETTINGS_SET, e.to_string()))?;
+            continue;
+        }
+        PrintSettings::validate_value(key, value).map_err(|e| bad(SETTINGS_SET, e.to_string()))?;
+        let overridden = settings.overlay.contains_key(key);
+        let kind = held.or(if overridden { None } else { fallback.filter(|kind| settings.profile(kind).is_some_and(|p| !p.is_empty())) });
+        if let Some(profile) = kind.and_then(|kind| settings.profile_mut(kind)) {
+            profile.settings.insert(key.clone(), value.clone());
+        } else if !profiled || overridden {
             settings.overlay.insert(key.clone(), value.clone());
+        } else {
+            return Err(bad(SETTINGS_SET, format!("none of the design's profiles holds `{key}`: name the one it belongs to with `kind`")));
         }
     }
     settings.validate().map_err(|e| bad(SETTINGS_SET, e.to_string()))?;
@@ -197,18 +351,120 @@ fn settings_set(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn settings_clear(s: &mut Session, p: &Value) -> Result<Value> {
     let keys = string_list(SETTINGS_CLEAR, p, "keys")?;
+    let library = library_dir(p, SETTINGS_CLEAR)?;
+    let copies = library_copies(s, library.as_deref(), SETTINGS_CLEAR);
     let mut settings = (*s.doc.print).clone();
     if keys.is_empty() {
         settings.overlay.clear();
-    } else {
-        for key in &keys {
-            settings.overlay.remove(key);
+        // With a library, every profile goes back to the library's copy of the same name.
+        for (kind, copy) in &copies {
+            if let (Some(copy), Some(profile)) = (copy, settings.profile_mut(kind)) {
+                profile.settings = copy.clone();
+            }
         }
     }
+    for key in &keys {
+        if settings.overlay.remove(key).is_some() {
+            continue;
+        }
+        let Some(kind) = settings.kind_of(key) else { continue };
+        let Some(copy) = copies.get(kind).and_then(Option::as_ref) else {
+            let name = settings.profile(kind).map(|p| p.name.clone()).unwrap_or_default();
+            return Err(bad(
+                SETTINGS_CLEAR,
+                if library.is_some() {
+                    format!("the library has no {kind} profile `{name}` to take `{key}` from")
+                } else {
+                    format!("`{key}` is a setting of the design's {kind} profile: name the print library with `library` to set it back")
+                },
+            ));
+        };
+        if let Some(profile) = settings.profile_mut(kind) {
+            match copy.get(key) {
+                Some(value) => profile.settings.insert(key.clone(), value.clone()),
+                None => profile.settings.remove(key),
+            };
+        }
+    }
+    settings.validate().map_err(|e| bad(SETTINGS_CLEAR, e.to_string()))?;
     if settings != *s.doc.print {
         s.doc_mut().print = std::sync::Arc::new(settings);
     }
     Ok(json!({"overlay": s.doc.print.overlay}))
+}
+
+fn profiles(s: &mut Session, p: &Value) -> Result<Value> {
+    let library = required_library(p, PROFILES)?;
+    let copies = library_copies(s, Some(&library), PROFILES);
+    let mut listed = Map::new();
+    let mut design = Map::new();
+    for (kind, profile) in s.doc.print.profiles() {
+        listed.insert(kind.to_string(), json!(library_names(&library, kind)));
+        let copy = copies.get(kind).and_then(Option::as_ref);
+        design.insert(
+            kind.to_string(),
+            json!({
+                "name": profile.name,
+                "keys": profile.settings.len(),
+                "in_library": copy.is_some(),
+                "changed": copy.map(|library| changed_keys(&profile.settings, library)).unwrap_or_default(),
+            }),
+        );
+    }
+    Ok(json!({"library": listed, "design": design}))
+}
+
+fn profile_use(s: &mut Session, p: &Value) -> Result<Value> {
+    let library = required_library(p, PROFILE_USE)?;
+    let wanted = p
+        .get("profiles")
+        .and_then(Value::as_object)
+        .filter(|m| !m.is_empty())
+        .ok_or_else(|| bad(PROFILE_USE, "`profiles` must be an object of kind to profile name, such as {\"filament\": \"PLA\"}"))?;
+    let mut settings = (*s.doc.print).clone();
+    for (kind, name) in wanted {
+        let kind = profile_kind(kind, PROFILE_USE)?;
+        let name = name.as_str().ok_or_else(|| bad(PROFILE_USE, format!("the {kind} profile's name must be text")))?;
+        let found = read_profile(&library, kind, name, PROFILE_USE)?.ok_or_else(|| bad(PROFILE_USE, format!("the library has no {kind} profile `{name}`")))?;
+        if let Some(profile) = settings.profile_mut(kind) {
+            *profile = Profile { name: name.to_string(), settings: found };
+        }
+    }
+    // Overrides an older build saved go into the profiles that hold their keys.
+    settings.fold_overlay();
+    settings.validate().map_err(|e| bad(PROFILE_USE, e.to_string()))?;
+    if settings != *s.doc.print {
+        s.doc_mut().print = std::sync::Arc::new(settings);
+    }
+    let names: Map<String, Value> = s.doc.print.profiles().map(|(kind, profile)| (kind.to_string(), json!(profile.name))).collect();
+    Ok(json!({"design": names}))
+}
+
+fn profile_save(s: &mut Session, p: &Value) -> Result<Value> {
+    let library = required_library(p, PROFILE_SAVE)?;
+    let kind = profile_kind(p.get("kind").and_then(Value::as_str).unwrap_or_default(), PROFILE_SAVE)?;
+    let profile = s.doc.print.profile(kind).filter(|profile| !profile.is_empty()).cloned().ok_or_else(|| bad(PROFILE_SAVE, format!("the design has no {kind} profile to save")))?;
+    let name = match p.get("name") {
+        None | Some(Value::Null) => profile.name.clone(),
+        Some(Value::String(name)) => name.trim().to_string(),
+        Some(_) => return Err(bad(PROFILE_SAVE, "`name` must be text")),
+    };
+    Profile::validate_name(&name).map_err(|e| bad(PROFILE_SAVE, e.to_string()))?;
+    let path = profile_file(&library, kind, &name);
+    if name != profile.name && solidcraft_io::vfs::exists(&path) && !bool_(p, "overwrite").unwrap_or(false) {
+        return Err(bad(PROFILE_SAVE, format!("the library already has a {kind} profile `{name}`: pass overwrite to replace it")));
+    }
+    let text = serde_json::to_string_pretty(&profile.settings).map_err(|e| EngineError::Other(format!("{PROFILE_SAVE}: {e}")))? + "\n";
+    solidcraft_io::vfs::create_dir_all(&format!("{library}/{}", kind_folder(kind))).map_err(|e| EngineError::Other(format!("{library}: {e}")))?;
+    solidcraft_io::vfs::write(&path, text.as_bytes()).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    if name != profile.name {
+        let mut settings = (*s.doc.print).clone();
+        if let Some(profile) = settings.profile_mut(kind) {
+            profile.name.clone_from(&name);
+        }
+        s.doc_mut().print = std::sync::Arc::new(settings);
+    }
+    Ok(json!({"path": path, "name": name, "keys": profile.settings.len()}))
 }
 
 fn pause(s: &mut Session, _p: &Value) -> Result<Value> {
@@ -569,11 +825,11 @@ fn config_files(p: &Value, cmd: &str) -> Result<(Map<String, Value>, Map<String,
     Ok((config, from))
 }
 
-/// The settings as one JSON object text: the files `config` names, the design's own overrides
-/// over them, and `settings` over both.
+/// The settings as one JSON object text: the files `config` names, the design's own profiles
+/// (and any older overrides) over them, and `settings` over both.
 fn config_text(s: &Session, p: &Value) -> Result<String> {
     let (mut config, _) = config_files(p, SLICE)?;
-    config.extend(s.doc.print.overlay.iter().map(|(k, v)| (k.clone(), v.clone())));
+    config.extend(s.doc.print.merged());
     match p.get("settings") {
         None | Some(Value::Null) => {}
         Some(Value::Object(over)) => config.extend(over.iter().map(|(k, v)| (k.clone(), v.clone()))),

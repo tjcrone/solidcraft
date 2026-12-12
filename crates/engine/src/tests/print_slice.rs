@@ -227,7 +227,7 @@ fn the_design_keeps_its_own_print_settings_over_the_files_and_under_the_call() {
     // Null removes one key; clear removes the rest; bad keys and values are refused.
     run(&mut s, "print.settings.set", json!({"set": {"initial_layer_print_height": null}}));
     assert_eq!(s.doc.print.overlay.len(), 1);
-    for bad in [json!({}), json!({"set": {}}), json!({"set": {"Layer": 1}}), json!({"set": {"layer_height": {"a": 1}}}), json!({"set": 5})] {
+    for bad in [json!({}), json!({"set": {}}), json!({"set": {"Layer Height": 1}}), json!({"set": {"layer_height": {"a": 1}}}), json!({"set": 5})] {
         assert!(s.execute("print.settings.set", &bad).is_err(), "{bad}");
     }
     assert_eq!(run(&mut s, "print.settings.clear", json!({}))["overlay"], json!({}));
@@ -324,4 +324,100 @@ fn a_slice_that_answers_the_same_request_is_reused_until_something_changes() {
     std::fs::write(&config, r#"{"layer_height": 0.3, "initial_layer_print_height": 0.3, "gcode_flavor": "klipper"}"#).unwrap();
     assert_eq!(run(&mut s, "print.slice", json!({"check": true, "config": config}))["current"], false);
     std::fs::remove_file(&config).ok();
+}
+
+/// A print library in a temporary folder: one profile of each kind, as flat files of slicer keys.
+fn library(name: &str) -> String {
+    let dir = out(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    for (folder, file, text) in [
+        ("printers", "Test printer", r#"{"gcode_flavor": "klipper", "printable_height": "250"}"#),
+        ("nozzles", "Brass 0.4", r#"{"nozzle_diameter": "0.4"}"#),
+        ("filaments", "PLA", r#"{"nozzle_temperature": "220", "filament_density": "1.24"}"#),
+        ("filaments", "PETG", r#"{"nozzle_temperature": "245", "filament_density": "1.27"}"#),
+        ("processes", "Draft 0.3", r#"{"layer_height": "0.3", "initial_layer_print_height": "0.3"}"#),
+    ] {
+        std::fs::create_dir_all(format!("{dir}/{folder}")).unwrap();
+        std::fs::write(format!("{dir}/{folder}/{file}.json"), text).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn the_design_keeps_its_own_copy_of_the_four_profiles() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 24}));
+    let lib = library("library-copy");
+    let listed = run(&mut s, "print.profiles", json!({"library": lib}));
+    assert_eq!(listed["library"]["filament"], json!(["PETG", "PLA"]), "{listed}");
+    assert_eq!(listed["design"]["filament"]["name"], "", "{listed}");
+    // An override an older build saved is laid into the profile that holds its key.
+    run(&mut s, "print.settings.set", json!({"set": {"nozzle_temperature": "215"}}));
+    let all = json!({"printer": "Test printer", "nozzle": "Brass 0.4", "filament": "PLA", "process": "Draft 0.3"});
+    let r = run(&mut s, "print.profile.use", json!({"library": lib, "profiles": all}));
+    assert_eq!(r["design"]["process"], "Draft 0.3", "{r}");
+    assert!(s.doc.print.complete() && s.doc.print.overlay.is_empty());
+    assert_eq!(s.doc.print.filament.settings["nozzle_temperature"], json!("215"));
+    // The design slices with its own copy: 24 mm at 0.3 mm is 80 layers, with no file named.
+    assert_eq!(run(&mut s, "print.slice", json!({}))["layers"], 80);
+    // A setting is changed in the profile that holds it, and marked against the library.
+    run(&mut s, "print.settings.set", json!({"set": {"layer_height": "0.2", "initial_layer_print_height": "0.2"}}));
+    assert_eq!(s.doc.print.process.settings["layer_height"], json!("0.2"));
+    assert_eq!(run(&mut s, "print.slice", json!({}))["layers"], 120);
+    let g = run(&mut s, "print.settings.get", json!({"library": lib, "keys": ["layer_height", "nozzle_diameter", "nozzle_temperature", "wall_loops"]}));
+    assert_eq!(g["settings"]["layer_height"], json!({"value": "0.2", "source": "process", "changed": true, "library": "0.3"}), "{g}");
+    assert_eq!(g["settings"]["nozzle_diameter"], json!({"value": "0.4", "source": "nozzle", "changed": false}), "{g}");
+    assert_eq!(g["settings"]["nozzle_temperature"]["library"], "220", "{g}");
+    assert_eq!(g["settings"]["wall_loops"]["source"], "default", "{g}");
+    assert_eq!(g["profiles"]["process"], json!({"name": "Draft 0.3", "keys": 2, "in_library": true, "changed": 2}), "{g}");
+    // A key no profile holds needs its kind; a profile's key can't be removed, only set back.
+    assert!(s.execute("print.settings.set", &json!({"set": {"wall_loops": "3"}})).unwrap_err().to_string().contains("kind"));
+    run(&mut s, "print.settings.set", json!({"set": {"wall_loops": "3"}, "kind": "process"}));
+    assert_eq!(s.doc.print.kind_of("wall_loops"), Some("process"));
+    assert!(s.execute("print.settings.set", &json!({"set": {"layer_height": null}})).is_err());
+    assert!(s.execute("print.settings.clear", &json!({"keys": ["layer_height"]})).unwrap_err().to_string().contains("library"));
+    run(&mut s, "print.settings.clear", json!({"keys": ["layer_height", "wall_loops"], "library": lib}));
+    assert_eq!(s.doc.print.process.settings["layer_height"], json!("0.3"));
+    assert!(!s.doc.print.process.settings.contains_key("wall_loops"), "the library's profile has no such key");
+    // Changing filament replaces the whole filament profile and nothing else.
+    run(&mut s, "print.profile.use", json!({"library": lib, "profiles": {"filament": "PETG"}}));
+    assert_eq!(s.doc.print.filament.name, "PETG");
+    assert_eq!(s.doc.print.filament.settings["nozzle_temperature"], json!("245"));
+    assert_eq!(s.doc.print.process.settings["initial_layer_print_height"], json!("0.2"));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc.print.filament.name, "PLA");
+    run(&mut s, "edit.redo", json!({}));
+    // Save writes the design's profile into the library; under a new name the design takes it.
+    run(&mut s, "print.settings.set", json!({"set": {"nozzle_temperature": "240"}}));
+    let saved = run(&mut s, "print.profile.save", json!({"library": lib, "kind": "filament"}));
+    assert_eq!(saved["name"], "PETG", "{saved}");
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(format!("{lib}/filaments/PETG.json")).unwrap()).unwrap();
+    assert_eq!(file["nozzle_temperature"], "240");
+    assert!(s.execute("print.profile.save", &json!({"library": lib, "kind": "filament", "name": "PLA"})).unwrap_err().to_string().contains("overwrite"));
+    run(&mut s, "print.profile.save", json!({"library": lib, "kind": "filament", "name": "PETG hot"}));
+    assert_eq!(s.doc.print.filament.name, "PETG hot");
+    assert_eq!(run(&mut s, "print.profiles", json!({"library": lib}))["library"]["filament"], json!(["PETG", "PETG hot", "PLA"]));
+    // With no keys, every profile goes back to the library's copy of its name.
+    run(&mut s, "print.settings.clear", json!({"library": lib}));
+    assert_eq!(s.doc.print.process.settings["initial_layer_print_height"], json!("0.3"));
+    // The copies are saved in the design and read back whole.
+    let text = serde_json::to_string(&*s.doc).unwrap();
+    let back: solidcraft_doc::Document = serde_json::from_str(&text).unwrap();
+    assert_eq!(back.print, s.doc.print);
+    // What is not a profile, a kind or a library is refused, and a key lives in one profile.
+    std::fs::write(format!("{lib}/processes/Clash.json"), r#"{"layer_height": "0.2", "nozzle_diameter": "0.6"}"#).unwrap();
+    let e = s.execute("print.profile.use", &json!({"library": lib, "profiles": {"process": "Clash"}})).unwrap_err().to_string();
+    assert!(e.contains("nozzle_diameter"), "{e}");
+    for bad in [
+        json!({"library": lib, "profiles": {"filament": "Nylon"}}),
+        json!({"library": lib, "profiles": {"spool": "PLA"}}),
+        json!({"library": lib, "profiles": {"filament": "../printers/Test printer"}}),
+        json!({"library": lib, "profiles": {}}),
+        json!({"library": "relative/library", "profiles": {"filament": "PLA"}}),
+        json!({"profiles": {"filament": "PLA"}}),
+    ] {
+        assert!(s.execute("print.profile.use", &bad).is_err(), "{bad}");
+    }
+    assert!(s.execute("print.profile.save", &json!({"library": lib, "kind": "filament", "name": "a/b"})).is_err());
+    std::fs::remove_dir_all(&lib).ok();
 }
