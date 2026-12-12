@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use egui::{Color32, Sense, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use solidcore_record::Vec3;
+use cad_values::Vec3;
 use solidcraft_engine::geom::Aabb3;
 use solidcraft_engine::geom::prelude::*;
 use solidcraft_engine::held_slice::HeldSlice;
