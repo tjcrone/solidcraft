@@ -1,10 +1,12 @@
 //! The Print workspace's Settings panel, in the shared host's left column on Prepare and Preview: the
-//! profile files the values come from, then the slicer's settings in the sections OrcaSlicer
+//! design's setup (its printer, nozzle, filament and process profiles, each picked from the print
+//! library and copied into the design), then the slicer's settings in the sections OrcaSlicer
 //! users know (Printer, Filament, and Process as Quality, Strength, Speed, Support and Others),
 //! each folded until opened, and an Advanced section for any key the catalogue leaves out. A
-//! search above them shows the matching fields of every section. Every field shows the value
-//! that applies (the design's own override, else the files', else the slicer's default) and
-//! changes it at once through `print.settings.set`, which is undoable and saved in the design.
+//! search above them shows the matching fields of every section. Every field shows the design's
+//! own value and changes it at once through `print.settings.set`, which is undoable and saved in
+//! the design; a value that differs from the library's profile of the same name is marked, and
+//! goes to the library only when the profile is saved there.
 
 use std::collections::BTreeMap;
 
@@ -325,31 +327,76 @@ pub struct PrintSettingsPanel {
     /// The search text; while it is not empty the card shows the matching fields instead.
     pub filter: String,
     cache: Cache,
-    /// The Advanced section's key and value being typed.
+    /// The Advanced section's key and value being typed, and the profile a new key goes into.
     custom_key: String,
     custom_value: String,
+    custom_kind: usize,
+    /// Counts this panel's own writes to the library, so the values are read again after one.
+    epoch: u64,
+    /// The kind whose profile is being saved under a new name, and the name typed so far.
+    save_as: Option<(&'static str, String)>,
+}
+
+/// One setting as `print.settings.get` reported it.
+#[derive(Clone, Default)]
+struct Entry {
+    value: Value,
+    /// The kind of the design's profile that holds it, `design` for an older override, or `default`.
+    source: String,
+    /// It differs from the library's profile of the same name.
+    changed: bool,
+    /// The library's value, when it differs.
+    library: Option<Value>,
+}
+
+/// One of the design's profiles against the library.
+#[derive(Clone, Default)]
+struct Held {
+    name: String,
+    in_library: bool,
+    changed: usize,
+}
+
+/// The kinds of profile with the message ids of their names, in the order the setup lists them.
+const KIND_LABELS: [(&str, &str); 4] =
+    [("printer", "print.page_printer"), ("nozzle", "print.kind_nozzle"), ("filament", "print.page_filament"), ("process", "print.kind_process")];
+
+/// The kind of profile a section's settings belong to when no profile holds one yet.
+fn section_kind(label: &str) -> &'static str {
+    match label {
+        "print.page_printer" => "printer",
+        "print.page_filament" => "filament",
+        _ => "process",
+    }
 }
 
 /// The values the card last read, and the drafts its fields edit.
 #[derive(Default)]
 struct Cache {
-    /// The settings files and the session revision the values were read for.
-    key: Option<(Vec<String>, u64)>,
-    /// Key to (value, source, file) as `print.settings.get` reported.
-    values: BTreeMap<String, (Value, String, String)>,
+    /// The session revision and this panel's library writes the values were read for.
+    key: Option<(u64, u64)>,
+    values: BTreeMap<String, Entry>,
+    /// The design's profile of each kind, and the library's profile names of each kind.
+    held: BTreeMap<String, Held>,
+    library: BTreeMap<String, Vec<String>>,
     numbers: BTreeMap<&'static str, f64>,
     ints: BTreeMap<&'static str, i64>,
 }
 
-/// How many settings the design overrides, beside the panel's title.
+/// How many settings differ from the library's profiles (or are older overrides).
+fn changed_count(app: &SolveApp) -> usize {
+    app.print_settings_panel.cache.held.values().map(|h| h.changed).sum::<usize>() + app.session.doc.print.overlay.len()
+}
+
+/// How many settings differ from the library, beside the panel's title.
 pub(crate) fn shared_status(app: &SolveApp) -> Option<String> {
-    let overridden = app.session.doc.print.overlay.len();
-    (overridden > 0).then(|| solidcraft_ui_text::format("print.overrides_short", &[("n", &overridden.to_string())]))
+    let changed = changed_count(app);
+    (changed > 0).then(|| solidcraft_ui_text::format("print.overrides_short", &[("n", &changed.to_string())]))
 }
 
 /// The panel's body in the shared host: the search, then the sections or the search's results.
 pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
-    crate::print_workspace::load_settings(app);
+    crate::print_workspace::ensure_profiles(app);
     ui_kit::scope(ui, |ui| {
         search_row(app, ui);
         let top = ui.cursor().top();
@@ -364,18 +411,18 @@ pub(crate) fn shared_body(app: &mut SolveApp, ui: &mut egui::Ui) {
     });
 }
 
-/// Every section, folded until opened; the profile files start open.
+/// Every section, folded until opened; the setup starts open.
 fn sections(app: &mut SolveApp, ui: &mut egui::Ui) {
     refresh(app);
     let refused = refused(app);
-    let files = app.tr("print.page_files").to_string();
-    ui_kit::section(ui, "print_settings:files", &files, true, |ui| files_section(app, ui));
+    let setup = app.tr("print.page_setup").to_string();
+    ui_kit::section(ui, "print_settings:setup", &setup, true, |ui| setup_section(app, ui));
     for section in SECTIONS {
         let title = app.tr(section.label).to_string();
         ui_kit::section(ui, ("print_settings", section.label), &title, false, |ui| {
             form(ui, |ui| {
                 for field in section.fields {
-                    field_row(app, ui, field, &refused);
+                    field_row(app, ui, field, section_kind(section.label), &refused);
                 }
             });
         });
@@ -383,12 +430,16 @@ fn sections(app: &mut SolveApp, ui: &mut egui::Ui) {
     let advanced = app.tr("print.page_advanced").to_string();
     ui_kit::section(ui, "print_settings:advanced", &advanced, false, |ui| advanced_section(app, ui));
     ui.separator();
-    let overridden = app.session.doc.print.overlay.len();
-    let label = app.tr("print.reset_all_settings").to_string();
-    if ui_kit::button(ui, &label, ui_kit::Button::Enabled(overridden > 0)).on_hover_text(app.tr("print.reset_all_hint")).clicked()
-        && let Err(e) = app.run("print.settings.clear", json!({}))
-    {
-        app.set_status(e, true);
+    let changed = changed_count(app);
+    let label = app.tr("print.reset_all_library").to_string();
+    if ui_kit::button(ui, &label, ui_kit::Button::Enabled(changed > 0)).on_hover_text(app.tr("print.reset_all_library_hint")).clicked() {
+        let mut params = json!({});
+        if let Some(library) = crate::print_workspace::library_dir(app) {
+            params["library"] = json!(library);
+        }
+        if let Err(e) = app.run("print.settings.clear", params) {
+            app.set_status(e, true);
+        }
     }
 }
 
@@ -422,7 +473,7 @@ fn search_results(app: &mut SolveApp, ui: &mut egui::Ui) {
         ui_kit::settings_section(ui, section.label, &title, |ui| {
             form(ui, |ui| {
                 for field in hits.iter().copied() {
-                    field_row(app, ui, field, &refused);
+                    field_row(app, ui, field, section_kind(section.label), &refused);
                 }
             });
         });
@@ -479,31 +530,59 @@ fn write_back(current: Option<&Value>, text: String) -> Value {
     if matches!(current, Some(Value::Array(_))) { json!([text]) } else { Value::String(text) }
 }
 
-/// Read the values again when the files or the design changed.
+/// Read the values again when the design changed or this panel wrote to the library.
 fn refresh(app: &mut SolveApp) {
-    let files = app.print_workspace.settings.config_files.clone();
-    let key = (files.clone(), app.session.revision);
+    let key = (app.session.revision, app.print_settings_panel.epoch);
     if app.print_settings_panel.cache.key.as_ref() == Some(&key) {
         return;
     }
+    let library = crate::print_workspace::library_dir(app);
     let keys: Vec<&str> = fields().map(|f| f.key).collect();
+    let mut params = json!({"keys": keys});
+    if let Some(library) = &library {
+        params["library"] = json!(library);
+    }
     let mut values = BTreeMap::new();
-    if let Ok(v) = app.run("print.settings.get", json!({"config": files, "keys": keys}))
-        && let Some(map) = v["settings"].as_object()
-    {
-        for (k, entry) in map {
+    let mut held = BTreeMap::new();
+    if let Ok(v) = app.run("print.settings.get", params) {
+        for (k, entry) in v["settings"].as_object().into_iter().flatten() {
             values.insert(
                 k.clone(),
-                (entry["value"].clone(), entry["source"].as_str().unwrap_or("default").to_string(), entry["file"].as_str().unwrap_or("").to_string()),
+                Entry {
+                    value: entry["value"].clone(),
+                    source: entry["source"].as_str().unwrap_or("default").to_string(),
+                    changed: entry["changed"].as_bool().unwrap_or(false),
+                    library: entry.get("library").cloned(),
+                },
             );
+        }
+        for (kind, profile) in v["profiles"].as_object().into_iter().flatten() {
+            held.insert(
+                kind.clone(),
+                Held {
+                    name: profile["name"].as_str().unwrap_or_default().to_string(),
+                    in_library: profile["in_library"].as_bool().unwrap_or(false),
+                    changed: profile["changed"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0),
+                },
+            );
+        }
+    }
+    let mut names = BTreeMap::new();
+    if let Some(library) = &library
+        && let Ok(v) = app.run("print.profiles", json!({"library": library}))
+    {
+        for (kind, list) in v["library"].as_object().into_iter().flatten() {
+            names.insert(kind.clone(), list.as_array().map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default());
         }
     }
     let cache = &mut app.print_settings_panel.cache;
     cache.key = Some(key);
+    cache.held = held;
+    cache.library = names;
     cache.numbers.clear();
     cache.ints.clear();
     for field in fields() {
-        let value = values.get(field.key).and_then(|(v, _, _)| as_number(v));
+        let value = values.get(field.key).and_then(|entry| as_number(&entry.value));
         match field.kind {
             Kind::Number { min, .. } => {
                 cache.numbers.insert(field.key, value.unwrap_or(min));
@@ -520,35 +599,51 @@ fn refresh(app: &mut SolveApp) {
     cache.values = values;
 }
 
-fn set(app: &mut SolveApp, key: &str, value: Value) {
-    if let Err(e) = app.run("print.settings.set", json!({"set": {key: value}})) {
+/// Change a setting in the design's profile that holds it; one no profile holds yet goes into
+/// the profile of `kind`.
+fn set(app: &mut SolveApp, key: &str, value: Value, kind: &str) {
+    if let Err(e) = app.run("print.settings.set", json!({"set": {key: value}, "kind": kind})) {
         app.set_status(e, true);
     }
 }
 
-/// Where a value comes from, for the control's hover text.
-fn source_text(app: &SolveApp, source: &str, file: &str) -> String {
-    match source {
-        "design" => app.tr("print.source_design").to_string(),
-        "file" => {
-            let name = std::path::Path::new(file).file_name().and_then(|s| s.to_str()).unwrap_or(file);
-            solidcraft_ui_text::format("print.source_file", &[("file", name)])
+/// Set a setting back: to the library's value, or (an older override) remove it.
+fn reset(app: &mut SolveApp, key: &str) {
+    let mut params = json!({"keys": [key]});
+    if let Some(library) = crate::print_workspace::library_dir(app) {
+        params["library"] = json!(library);
+    }
+    if let Err(e) = app.run("print.settings.clear", params) {
+        app.set_status(e, true);
+    }
+}
+
+/// Where a value comes from, for the control's hover text: the design's profile, with the
+/// library's value when it differs.
+fn source_text(app: &SolveApp, entry: &Entry) -> String {
+    let profile = app.print_settings_panel.cache.held.get(&entry.source).map(|h| h.name.as_str()).filter(|n| !n.is_empty());
+    match (entry.source.as_str(), profile) {
+        ("design", _) => app.tr("print.source_design").to_string(),
+        (_, Some(name)) if entry.changed => {
+            let library = entry.library.as_ref().filter(|v| !v.is_null()).map_or_else(|| app.tr("print.source_library_none").to_string(), as_text);
+            solidcraft_ui_text::format("print.source_changed", &[("profile", name), ("value", &library)])
         }
+        (_, Some(name)) => solidcraft_ui_text::format("print.source_profile", &[("profile", name)]),
         _ => app.tr("print.source_default").to_string(),
     }
 }
 
-/// One field: its label (marked when the design overrides it), the control, a button back to
-/// the file's value, and the slicer's complaint from the last slice when it had one.
-fn field_row(app: &mut SolveApp, ui: &mut egui::Ui, field: &'static Field, refused: &BTreeMap<String, String>) {
+/// One field: its label, the control, a button back to the library's value (enabled when the
+/// design's value differs from it), and the slicer's complaint from the last slice when it had one.
+fn field_row(app: &mut SolveApp, ui: &mut egui::Ui, field: &'static Field, kind: &'static str, refused: &BTreeMap<String, String>) {
     let t = Tokens::get();
-    let (current, source, file) =
-        app.print_settings_panel.cache.values.get(field.key).cloned().unwrap_or((Value::Null, "default".into(), String::new()));
-    let overridden = source == "design";
+    let entry = app.print_settings_panel.cache.values.get(field.key).cloned().unwrap_or_else(|| Entry { source: "default".into(), ..Entry::default() });
+    let current = entry.value.clone();
+    let overridden = entry.changed || entry.source == "design";
     // The row keeps its shape while a value is typed (the reset button is always there, enabled
-    // only for an override): a row that changed under the field would take its focus.
+    // only for a changed value): a row that changed under the field would take its focus.
     let label = app.tr(field.label).to_string();
-    let hover = source_text(app, &source, &file);
+    let hover = source_text(app, &entry);
     ui_kit::row(ui, &label, |ui| {
         let response = match field.kind {
             Kind::Number { min, max, step, decimals, unit } => {
@@ -556,7 +651,7 @@ fn field_row(app: &mut SolveApp, ui: &mut egui::Ui, field: &'static Field, refus
                 let response = ui_kit::number_field_on_commit(ui, &mut draft, min..=max, step, unit);
                 if response.changed() {
                     app.print_settings_panel.cache.numbers.insert(field.key, draft);
-                    set(app, field.key, write_back(Some(&current), format!("{draft:.decimals$}")));
+                    set(app, field.key, write_back(Some(&current), format!("{draft:.decimals$}")), kind);
                 }
                 response
             }
@@ -565,7 +660,7 @@ fn field_row(app: &mut SolveApp, ui: &mut egui::Ui, field: &'static Field, refus
                 let response = ui_kit::number_field_on_commit(ui, &mut draft, 0.0..=1000.0, 1.0, "%");
                 if response.changed() {
                     app.print_settings_panel.cache.numbers.insert(field.key, draft);
-                    set(app, field.key, write_back(Some(&current), format!("{draft:.0}%")));
+                    set(app, field.key, write_back(Some(&current), format!("{draft:.0}%")), kind);
                 }
                 response
             }
@@ -574,7 +669,7 @@ fn field_row(app: &mut SolveApp, ui: &mut egui::Ui, field: &'static Field, refus
                 let response = ui_kit::number_field_on_commit(ui, &mut draft, min..=max, 1.0, unit);
                 if response.changed() {
                     app.print_settings_panel.cache.ints.insert(field.key, draft);
-                    set(app, field.key, write_back(Some(&current), draft.to_string()));
+                    set(app, field.key, write_back(Some(&current), draft.to_string()), kind);
                 }
                 response
             }
@@ -583,7 +678,7 @@ fn field_row(app: &mut SolveApp, ui: &mut egui::Ui, field: &'static Field, refus
                 let text = app.tr("print.enabled").to_string();
                 let response = ui_kit::checkbox(ui, &text, &mut on);
                 if response.changed() {
-                    set(app, field.key, write_back(Some(&current), if on { "1".into() } else { "0".into() }));
+                    set(app, field.key, write_back(Some(&current), if on { "1".into() } else { "0".into() }), kind);
                 }
                 response
             }
@@ -609,15 +704,15 @@ fn field_row(app: &mut SolveApp, ui: &mut egui::Ui, field: &'static Field, refus
                 if let Some(option) = picked
                     && option != value
                 {
-                    set(app, field.key, write_back(Some(&current), option.to_string()));
+                    set(app, field.key, write_back(Some(&current), option.to_string()), kind);
                 }
                 response
             }
         };
         response.on_hover_text(&hover);
         let reset = ui.add_enabled_ui(overridden, |ui| ui_kit::button(ui, "↺", ui_kit::Button::Small)).inner;
-        if reset.on_hover_text(app.tr("print.reset_setting")).clicked() {
-            set(app, field.key, Value::Null);
+        if reset.on_hover_text(app.tr("print.reset_to_library")).clicked() {
+            self::reset(app, field.key);
         }
     });
     if let Some(reason) = refused.get(field.key) {
@@ -625,49 +720,132 @@ fn field_row(app: &mut SolveApp, ui: &mut egui::Ui, field: &'static Field, refus
     }
 }
 
-/// The profile files the values come from: OrcaSlicer-style JSON, one each for the printer,
-/// the filament and the process.
-fn files_section(app: &mut SolveApp, ui: &mut egui::Ui) {
-    ui_kit::text(ui, app.tr("print.config_help"), ui_kit::Text::Hint("print_files_help"));
-    let mut remove = None;
-    for (i, file) in app.print_workspace.settings.config_files.clone().iter().enumerate() {
-        ui.horizontal(|ui| {
-            let name = std::path::Path::new(file).file_name().and_then(|s| s.to_str()).unwrap_or(file);
-            ui.label(name).on_hover_text(file);
-            if ui_kit::button(ui, app.tr("print.config_remove"), ui_kit::Button::Small).clicked() {
-                remove = Some(i);
+/// The design's setup: its printer, nozzle, filament and process, each picked from the print
+/// library. Picking one copies it into the design in place of the profile of that kind. A profile
+/// that differs from the library's, or is not in it, says so and offers to save it to the library,
+/// to save it under a new name, or to take the library's again.
+fn setup_section(app: &mut SolveApp, ui: &mut egui::Ui) {
+    let Some(library) = crate::print_workspace::library_dir(app) else {
+        ui_kit::text(ui, app.tr("print.setup_no_library"), ui_kit::Text::Hint("print_setup_no_library"));
+        return;
+    };
+    ui_kit::text(ui, app.tr("print.setup_help"), ui_kit::Text::Hint("print_setup_help"));
+    for (kind, label) in KIND_LABELS {
+        let held = app.print_settings_panel.cache.held.get(kind).cloned().unwrap_or_default();
+        let names = app.print_settings_panel.cache.library.get(kind).cloned().unwrap_or_default();
+        let label = app.tr(label).to_string();
+        let shown = if held.name.is_empty() { app.tr("print.profile_choose").to_string() } else { held.name.clone() };
+        let mut picked: Option<String> = None;
+        form(ui, |ui| {
+            ui_kit::row(ui, &label, |ui| {
+                ui_kit::dropdown_menu(ui, ("print_profile", kind), &shown, |ui| {
+                    for name in &names {
+                        if ui_kit::list_picker(ui, name, name, *name == held.name).clicked() {
+                            picked = Some(name.clone());
+                            ui.close();
+                        }
+                    }
+                    if names.is_empty() {
+                        ui_kit::text(ui, app.tr("print.profile_none"), ui_kit::Text::Hint("print_profile_none"));
+                    }
+                });
+            });
+        });
+        if let Some(name) = picked {
+            take_profile(app, &library, kind, &name);
+        }
+        if held.name.is_empty() {
+            continue;
+        }
+        if !held.in_library {
+            ui_kit::status_line(ui, app.tr("print.profile_not_in_library"), ui_kit::StatusTone::Warning);
+        } else if held.changed > 0 {
+            let text = solidcraft_ui_text::format("print.profile_changed", &[("n", &held.changed.to_string())]);
+            ui_kit::status_line(ui, &text, ui_kit::StatusTone::Warning);
+        }
+        if held.in_library && held.changed == 0 {
+            continue;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui_kit::button(ui, app.tr("print.profile_save"), ui_kit::Button::Small).on_hover_text(app.tr("print.profile_save_hint")).clicked() {
+                save_profile(app, &library, kind, None);
+            }
+            if ui_kit::button(ui, app.tr("print.profile_save_as"), ui_kit::Button::Small).clicked() {
+                app.print_settings_panel.save_as = Some((kind, held.name.clone()));
+            }
+            if held.in_library && ui_kit::button(ui, app.tr("print.profile_update"), ui_kit::Button::Small).on_hover_text(app.tr("print.profile_update_hint")).clicked() {
+                take_profile(app, &library, kind, &held.name);
             }
         });
-    }
-    if app.print_workspace.settings.config_files.is_empty() {
-        ui_kit::text(ui, app.tr("print.config_none"), ui_kit::Text::Hint("print_files"));
-    }
-    if let Some(i) = remove
-        && i < app.print_workspace.settings.config_files.len()
-    {
-        app.print_workspace.settings.config_files.remove(i);
-        crate::print_workspace::save_settings(app);
-    }
-    if ui_kit::button(ui, app.tr("print.config_add"), ui_kit::Button::Normal).clicked() {
-        app.pick_file("JSON", &["json"], |app, path| {
-            if let Some(path) = path
-                && !app.print_workspace.settings.config_files.contains(&path)
-            {
-                app.print_workspace.settings.config_files.push(path);
-                crate::print_workspace::save_settings(app);
-            }
-        });
+        save_as_row(app, ui, &library, kind);
     }
 }
 
-/// Every override the design holds, each with its way back, and a row to set any key.
+/// The name field of a profile being saved under a new name, with its Save and Cancel.
+fn save_as_row(app: &mut SolveApp, ui: &mut egui::Ui, library: &str, kind: &'static str) {
+    let Some((of, mut name)) = app.print_settings_panel.save_as.clone() else { return };
+    if of != kind {
+        return;
+    }
+    let (mut save, mut cancel) = (false, false);
+    ui.horizontal(|ui| {
+        let id = ui.make_persistent_id(("print_profile_name", kind));
+        let hint = app.tr("print.profile_name").to_string();
+        ui_kit::bounded_cell_editor(ui, id, &mut name, &hint, false, 128);
+        save = ui_kit::button(ui, app.tr("print.profile_save_named"), ui_kit::Button::Enabled(!name.trim().is_empty())).clicked();
+        cancel = ui_kit::button(ui, app.tr("print.profile_cancel"), ui_kit::Button::Small).clicked();
+    });
+    if cancel {
+        app.print_settings_panel.save_as = None;
+    } else if save {
+        if save_profile(app, library, kind, Some(name.trim())) {
+            app.print_settings_panel.save_as = None;
+        }
+    } else {
+        app.print_settings_panel.save_as = Some((kind, name));
+    }
+}
+
+/// Copy the library's profile into the design and remember it as the one used last.
+fn take_profile(app: &mut SolveApp, library: &str, kind: &str, name: &str) {
+    match app.run("print.profile.use", json!({"library": library, "profiles": {kind: name}})) {
+        Ok(_) => {
+            app.print_workspace.settings.last_used.insert(kind.to_string(), name.to_string());
+            crate::print_workspace::save_settings(app);
+        }
+        Err(e) => app.set_status(e, true),
+    }
+}
+
+/// Write the design's profile into the library, under `name` when one is given. Whether it was saved.
+fn save_profile(app: &mut SolveApp, library: &str, kind: &str, name: Option<&str>) -> bool {
+    let mut params = json!({"library": library, "kind": kind});
+    if let Some(name) = name {
+        params["name"] = json!(name);
+    }
+    match app.run("print.profile.save", params) {
+        Ok(v) => {
+            app.print_settings_panel.epoch = app.print_settings_panel.epoch.wrapping_add(1);
+            if let Some(saved) = v["name"].as_str() {
+                app.print_workspace.settings.last_used.insert(kind.to_string(), saved.to_string());
+                crate::print_workspace::save_settings(app);
+                app.set_status(solidcraft_ui_text::format("print.profile_saved", &[("name", saved)]), false);
+            }
+            true
+        }
+        Err(e) => {
+            app.set_status(e, true);
+            false
+        }
+    }
+}
+
+/// The overrides an older build saved that no profile holds, each with its way out, and a row
+/// to set any key.
 fn advanced_section(app: &mut SolveApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     ui_kit::text(ui, app.tr("print.advanced_hint"), ui_kit::Text::Hint("print_advanced_help"));
     let overlay = app.session.doc.print.overlay.clone();
-    if overlay.is_empty() {
-        ui_kit::text(ui, app.tr("print.no_overrides"), ui_kit::Text::Hint("print_overrides"));
-    }
     form(ui, |ui| {
         for (key, value) in &overlay {
             let shown = match value {
@@ -676,8 +854,8 @@ fn advanced_section(app: &mut SolveApp, ui: &mut egui::Ui) {
             };
             ui_kit::row(ui, key, |ui| {
                 ui.label(egui::RichText::new(shown).monospace());
-                if ui_kit::button(ui, "↺", ui_kit::Button::Small).on_hover_text(app.tr("print.reset_setting")).clicked() {
-                    set(app, key, Value::Null);
+                if ui_kit::button(ui, "↺", ui_kit::Button::Small).on_hover_text(app.tr("print.reset_to_library")).clicked() {
+                    reset(app, key);
                 }
             });
         }
@@ -685,6 +863,8 @@ fn advanced_section(app: &mut SolveApp, ui: &mut egui::Ui) {
     ui.add_space(t.space_8);
     let key_label = app.tr("print.advanced_key").to_string();
     let value_label = app.tr("print.advanced_value").to_string();
+    let kind_label = app.tr("print.advanced_kind").to_string();
+    let chosen = KIND_LABELS.get(app.print_settings_panel.custom_kind).copied().unwrap_or(KIND_LABELS[3]);
     form(ui, |ui| {
         ui_kit::row(ui, &key_label, |ui| {
             let id = ui.make_persistent_id("print_custom_key");
@@ -696,6 +876,21 @@ fn advanced_section(app: &mut SolveApp, ui: &mut egui::Ui) {
             let hint = app.tr("print.value_example").to_string();
             ui_kit::bounded_cell_editor(ui, id, &mut app.print_settings_panel.custom_value, &hint, false, 256);
         });
+        ui_kit::row(ui, &kind_label, |ui| {
+            let shown = app.tr(chosen.1).to_string();
+            let mut picked = None;
+            ui_kit::dropdown_menu(ui, "print_custom_kind", &shown, |ui| {
+                for (i, (kind, label)) in KIND_LABELS.iter().enumerate() {
+                    if ui_kit::list_picker(ui, kind, solidcraft_ui_text::tr_by_id(label), i == app.print_settings_panel.custom_kind).clicked() {
+                        picked = Some(i);
+                        ui.close();
+                    }
+                }
+            });
+            if let Some(i) = picked {
+                app.print_settings_panel.custom_kind = i;
+            }
+        });
     });
     let key = app.print_settings_panel.custom_key.trim().to_string();
     let value = app.print_settings_panel.custom_value.trim().to_string();
@@ -704,7 +899,7 @@ fn advanced_section(app: &mut SolveApp, ui: &mut egui::Ui) {
         ui_kit::status_line(ui, app.tr("print.advanced_unknown"), ui_kit::StatusTone::Warning);
     }
     if ui_kit::button(ui, app.tr("print.advanced_set"), ui_kit::Button::Enabled(!key.is_empty() && !value.is_empty())).clicked() {
-        set(app, &key, Value::String(value));
+        set(app, &key, Value::String(value), chosen.0);
         app.print_settings_panel.custom_key.clear();
         app.print_settings_panel.custom_value.clear();
     }
@@ -730,7 +925,28 @@ mod tests {
         crate::i18n::install();
         let mut ids: Vec<&str> = fields().map(|f| f.label).collect();
         ids.extend(SECTIONS.iter().map(|s| s.label));
-        ids.extend(["print.settings_title", "print.overrides_short", "print.page_files", "print.page_advanced"]);
+        ids.extend(["print.settings_title", "print.overrides_short", "print.page_setup", "print.page_advanced"]);
+        ids.extend(KIND_LABELS.iter().map(|(_, label)| *label));
+        ids.extend([
+            "print.setup_help",
+            "print.setup_no_library",
+            "print.profile_choose",
+            "print.profile_none",
+            "print.profile_not_in_library",
+            "print.profile_changed",
+            "print.profile_save",
+            "print.profile_save_hint",
+            "print.profile_save_as",
+            "print.profile_save_named",
+            "print.profile_cancel",
+            "print.profile_name",
+            "print.profile_update",
+            "print.profile_update_hint",
+            "print.profile_saved",
+            "print.source_changed",
+            "print.source_library_none",
+            "print.advanced_kind",
+        ]);
         for field in fields() {
             if let Kind::Choice(options) = field.kind {
                 ids.extend(options.iter().map(|(_, l)| *l));

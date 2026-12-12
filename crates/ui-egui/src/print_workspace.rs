@@ -51,12 +51,13 @@ fn mib(bytes: usize) -> f64 {
 const TRI_BYTES: usize = 3 * crate::gpu::TRI_SIZE;
 const LINE_BYTES: usize = crate::gpu::LINE_SIZE;
 
-/// What the workspace keeps between runs: the settings files the slicer reads.
+/// What the workspace keeps between runs: the profiles used last and the printer's address.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    /// OrcaSlicer-style JSON files (printer, filament, process), in the order given.
-    pub config_files: Vec<String>,
+    /// The profile last taken from the print library, by kind (printer, nozzle, filament,
+    /// process): a design that holds no profiles yet starts with these.
+    pub last_used: std::collections::BTreeMap<String, String>,
     /// The printer's Moonraker address (`http://printer.local`); empty for no printer.
     pub printer_url: String,
 }
@@ -67,6 +68,9 @@ pub type MakePrinterHost = Arc<dyn Fn(&str) -> Result<Arc<dyn PrinterHost>, Stri
 pub struct State {
     pub settings: Settings,
     settings_loaded: bool,
+    /// The session revision at which a design without profiles was last offered the library's
+    /// (`ensure_profiles`), so an unanswered offer is not made again every frame.
+    profiles_tried: Option<u64>,
     /// The offset the camera target currently carries (`sync_view`).
     view_offset: [f32; 3],
     /// The offset the view took on entering the workspace, so the Design view and this one
@@ -104,7 +108,7 @@ pub struct State {
 
 /// The bed `print.bed` reported, and what it was read for.
 struct BedInfo {
-    key: (Vec<String>, u64),
+    key: u64,
     rect: [f32; 4],
 }
 
@@ -223,6 +227,7 @@ impl Default for State {
         Self {
             settings: Settings::default(),
             settings_loaded: false,
+            profiles_tried: None,
             view_offset: [0.0; 3],
             anchor: None,
             tool: None,
@@ -422,14 +427,15 @@ pub fn orbit_origin(app: &SolveApp) -> Vec3 {
     }
 }
 
-/// Read the bed from the settings when the files or the design changed.
+/// Read the bed from the design's settings when the design changed.
 fn bed_info(app: &mut SolveApp) {
-    let key = (app.print_workspace.settings.config_files.clone(), app.session.revision);
+    ensure_profiles(app);
+    let key = app.session.revision;
     if app.print_workspace.bed.as_ref().is_some_and(|b| b.key == key) {
         return;
     }
     let rect = app
-        .run("print.bed", json!({"config": key.0}))
+        .run("print.bed", json!({}))
         .ok()
         .and_then(|v| serde_json::from_value::<[f32; 4]>(v["bed"].clone()).ok())
         .filter(|r| r.iter().all(|v| v.is_finite()) && r[2] > r[0] && r[3] > r[1]);
@@ -554,11 +560,10 @@ pub(crate) fn state_label(app: &SolveApp, state: &str) -> String {
     app.tr(key).to_string()
 }
 
-/// Slice the design with the workspace's settings files and show the result.
+/// Slice the design with its own profiles and show the result.
 pub fn slice(app: &mut SolveApp) {
-    load_settings(app);
-    let files = app.print_workspace.settings.config_files.clone();
-    match app.run("print.slice", json!({ "config": files })) {
+    ensure_profiles(app);
+    match app.run("print.slice", json!({})) {
         Ok(v) => {
             app.print_workspace.top_layer = None;
             if !active(app)
@@ -595,6 +600,41 @@ pub fn save(app: &mut SolveApp) {
 
 fn settings_path(app: &SolveApp) -> Option<std::path::PathBuf> {
     app.services.graphics_path.as_ref().map(|p| std::path::Path::new(p).with_file_name("print.json"))
+}
+
+/// The print library's folder, beside the workspace's settings file: `printers`, `nozzles`,
+/// `filaments` and `processes` in it, one profile file each.
+pub(crate) fn library_dir(app: &SolveApp) -> Option<String> {
+    settings_path(app).map(|p| p.with_file_name("print-library").to_string_lossy().into_owned())
+}
+
+/// A design that does not hold its four profiles yet takes them from the library: for each kind
+/// it lacks, the profile used last, or the kind's only one. A kind with several profiles and none
+/// used before is left for the Settings panel's picker.
+pub(crate) fn ensure_profiles(app: &mut SolveApp) {
+    load_settings(app);
+    if app.session.doc.print.complete() || app.print_workspace.profiles_tried == Some(app.session.revision) {
+        return;
+    }
+    app.print_workspace.profiles_tried = Some(app.session.revision);
+    let Some(library) = library_dir(app) else { return };
+    let Ok(listed) = app.run("print.profiles", json!({ "library": library })) else { return };
+    let mut take = serde_json::Map::new();
+    for kind in solidcraft_engine::doc::print_settings::KINDS {
+        if app.session.doc.print.profile(kind).is_some_and(|p| !p.is_empty()) {
+            continue;
+        }
+        let names: Vec<&str> = listed["library"][kind].as_array().map(|a| a.iter().filter_map(|n| n.as_str()).collect()).unwrap_or_default();
+        let last = app.print_workspace.settings.last_used.get(kind).map(String::as_str).filter(|n| names.contains(n));
+        if let Some(name) = last.or(if names.len() == 1 { names.first().copied() } else { None }) {
+            take.insert(kind.to_string(), json!(name));
+        }
+    }
+    if !take.is_empty()
+        && let Err(e) = app.run("print.profile.use", json!({ "library": library, "profiles": take }))
+    {
+        app.set_status(e, true);
+    }
 }
 
 pub(crate) fn load_settings(app: &mut SolveApp) {

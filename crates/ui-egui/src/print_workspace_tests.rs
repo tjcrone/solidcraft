@@ -486,3 +486,40 @@ fn the_print_panels_are_the_shared_hosts_and_a_tools_panel_comes_and_goes() {
     h.frames(6);
     assert_eq!(shown(&h), ["browser"], "back in Design");
 }
+
+/// A design without profiles takes them from the print library on entering Print: the kind's
+/// only profile, or the one used last; a kind with several and none used before waits for the
+/// panel's picker. The panel then counts what differs from the library, and Reset takes it back.
+#[test]
+fn a_design_takes_its_profiles_from_the_library_and_marks_what_differs() {
+    use serde_json::json;
+    let mut h = crate::scenario::Harness::new();
+    let library = h.dir.join("print-library");
+    for (folder, file, text) in [
+        ("printers", "Test printer", r#"{"gcode_flavor": "klipper"}"#),
+        ("nozzles", "Brass 0.4", r#"{"nozzle_diameter": "0.4"}"#),
+        ("filaments", "PLA", r#"{"nozzle_temperature": "220"}"#),
+        ("filaments", "PETG", r#"{"nozzle_temperature": "245"}"#),
+        ("processes", "Draft 0.3", r#"{"layer_height": "0.3", "inner_wall_speed": "60"}"#),
+    ] {
+        std::fs::create_dir_all(library.join(folder)).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(library.join(folder).join(format!("{file}.json")), text).unwrap_or_else(|e| panic!("{e}"));
+    }
+    h.app.services.graphics_path = Some(h.dir.join("graphics.json").to_string_lossy().into_owned());
+    crate::workspace::enter(&mut h.app, "print").unwrap_or_else(|e| panic!("{e}"));
+    h.frames(3);
+    let print = h.app.session.doc.print.clone();
+    assert_eq!((print.printer.name.as_str(), print.nozzle.name.as_str(), print.process.name.as_str()), ("Test printer", "Brass 0.4", "Draft 0.3"));
+    assert!(print.filament.is_empty(), "two filaments and none used before: the picker decides");
+    assert_eq!(crate::print_settings_panel::shared_status(&h.app), None);
+    // The filament used last is the one the next design starts with.
+    h.app.print_workspace.settings.last_used.insert("filament".into(), "PETG".into());
+    h.app.run("print.settings.set", json!({"set": {"inner_wall_speed": "50"}})).unwrap_or_else(|e| panic!("{e}"));
+    h.frames(2);
+    assert_eq!(h.app.session.doc.print.filament.name, "PETG");
+    assert_eq!(h.app.session.doc.print.process.settings.get("inner_wall_speed"), Some(&json!("50")));
+    assert_eq!(crate::print_settings_panel::shared_status(&h.app).as_deref(), Some("1 changed"));
+    h.app.run("print.settings.clear", json!({"keys": ["inner_wall_speed"], "library": library.to_string_lossy()})).unwrap_or_else(|e| panic!("{e}"));
+    h.frames(2);
+    assert_eq!(crate::print_settings_panel::shared_status(&h.app), None);
+}
