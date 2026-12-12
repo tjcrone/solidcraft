@@ -727,6 +727,7 @@ mod tests {
 
     #[test]
     fn every_label_and_option_is_translated() {
+        crate::i18n::install();
         let mut ids: Vec<&str> = fields().map(|f| f.label).collect();
         ids.extend(SECTIONS.iter().map(|s| s.label));
         ids.extend(["print.settings_title", "print.overrides_short", "print.page_files", "print.page_advanced"]);
